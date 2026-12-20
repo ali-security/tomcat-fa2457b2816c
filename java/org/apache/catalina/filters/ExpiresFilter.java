@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collection;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
@@ -547,6 +548,8 @@ public class ExpiresFilter extends FilterBase {
          */
         private String cacheControlHeader;
 
+        private boolean wrappedCacheControlHeaderRead;
+
         /**
          * Value of the {@code Last-Modified} http response header if it has
          * been set.
@@ -558,6 +561,7 @@ public class ExpiresFilter extends FilterBase {
         private PrintWriter printWriter;
 
         private final HttpServletRequest request;
+        private final HttpServletResponse response;
 
         private ServletOutputStream servletOutputStream;
 
@@ -572,6 +576,7 @@ public class ExpiresFilter extends FilterBase {
                 HttpServletResponse response) {
             super(response);
             this.request = request;
+            this.response = response;
         }
 
         @Override
@@ -585,14 +590,22 @@ public class ExpiresFilter extends FilterBase {
 
         @Override
         public void addHeader(String name, String value) {
+            boolean isCacheControlHeader = HEADER_CACHE_CONTROL.equalsIgnoreCase(name);
+            if (isCacheControlHeader) {
+                synchroniseCacheControlHeader();
+            }
             super.addHeader(name, value);
-            if (HEADER_CACHE_CONTROL.equalsIgnoreCase(name) &&
-                    cacheControlHeader == null) {
-                cacheControlHeader = value;
+            if (isCacheControlHeader) {
+                if (cacheControlHeader == null) {
+                    cacheControlHeader = value;
+                } else {
+                    cacheControlHeader = cacheControlHeader + "," + value;
+                }
             }
         }
 
         public String getCacheControlHeader() {
+            synchroniseCacheControlHeader();
             return cacheControlHeader;
         }
 
@@ -631,6 +644,7 @@ public class ExpiresFilter extends FilterBase {
             this.lastModifiedHeader = 0;
             this.lastModifiedHeaderSet = false;
             this.cacheControlHeader = null;
+            this.wrappedCacheControlHeaderRead = false;
         }
 
         @Override
@@ -647,6 +661,30 @@ public class ExpiresFilter extends FilterBase {
             super.setHeader(name, value);
             if (HEADER_CACHE_CONTROL.equalsIgnoreCase(name)) {
                 this.cacheControlHeader = value;
+                this.wrappedCacheControlHeaderRead = true;
+            }
+        }
+
+        /*
+         * Copy any existing cache control headers from the wrapped response to the local copy. Only do this once to
+         * avoid duplicates. Subsequent calls to this method will be NO-OPs unless reset() is called.
+         */
+        private void synchroniseCacheControlHeader() {
+            if (!wrappedCacheControlHeaderRead) {
+                wrappedCacheControlHeaderRead = true;
+                StringBuilder originalCacheControlHeader = new StringBuilder();
+                Collection<String> values = response.getHeaders(HEADER_CACHE_CONTROL);
+                if (values != null) {
+                    for (String value : values) {
+                        if (originalCacheControlHeader.length() > 0) {
+                            originalCacheControlHeader.append(',');
+                        }
+                        originalCacheControlHeader.append(value);
+                    }
+                }
+                if (originalCacheControlHeader.length() > 0) {
+                    cacheControlHeader = originalCacheControlHeader.toString();
+                }
             }
         }
 
@@ -1507,7 +1545,7 @@ public class ExpiresFilter extends FilterBase {
 
             String cacheControlHeader = response.getCacheControlHeader();
             String newCacheControlHeader = (cacheControlHeader == null) ? maxAgeDirective
-                    : cacheControlHeader + ", " + maxAgeDirective;
+                    : cacheControlHeader + "," + maxAgeDirective;
             response.setHeader(HEADER_CACHE_CONTROL, newCacheControlHeader);
             response.setDateHeader(HEADER_EXPIRES, expirationDate.getTime());
         }
