@@ -171,6 +171,12 @@ public class Connector extends LifecycleMBeanBase  {
 
 
     /**
+     * The maximum number of locales permitted for a request. Locales beyond this limit will be ignored when the
+     * locales are parsed. Use a value less than zero for no limit. Defaults to 10.
+     */
+    private int maxLocaleCount = 10;
+
+    /**
      * The maximum number of parameters (GET plus POST) which will be
      * automatically parsed by the container. 10000 by default. A value of less
      * than 0 means no limit.
@@ -382,6 +388,28 @@ public class Connector extends LifecycleMBeanBase  {
     public void setEnableLookups(boolean enableLookups) {
         this.enableLookups = enableLookups;
         setProperty("enableLookups", String.valueOf(enableLookups));
+    }
+
+
+    /**
+     * Returns the maximum number of locales that are permitted for a request. Locales beyond this limit will be
+     * ignored when the locales are parsed. A value of less than zero means no limit.
+     *
+     * @return the maximum locale count
+     */
+    public int getMaxLocaleCount() {
+        return maxLocaleCount;
+    }
+
+
+    /**
+     * Sets the maximum number of locales that are permitted for a request. Locales beyond this limit will be ignored
+     * when the locales are parsed. A value of less than zero means no limit.
+     *
+     * @param maxLocaleCount the new maximum locale count
+     */
+    public void setMaxLocaleCount(int maxLocaleCount) {
+        this.maxLocaleCount = maxLocaleCount;
     }
 
 
