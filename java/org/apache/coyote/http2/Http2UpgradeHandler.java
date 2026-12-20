@@ -94,7 +94,7 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
     private static final String HTTP2_SETTINGS_HEADER = "HTTP2-Settings";
 
-    private static final HeaderSink HEADER_SINK = new HeaderSink();
+    protected static final HeaderSink HEADER_SINK = new HeaderSink();
 
     private final String connectionId;
 
@@ -1354,7 +1354,7 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
     public void headersEnd(int streamId) throws Http2Exception {
         setMaxProcessedStream(streamId);
         Stream stream = getStream(streamId, connectionState.get().isNewStreamAllowed());
-        if (stream != null) {
+        if (stream != null && stream.isActive()) {
             // Trigger the stream error for any invalid header field now that
             // the complete header block has been decoded
             stream.validateHeaders();

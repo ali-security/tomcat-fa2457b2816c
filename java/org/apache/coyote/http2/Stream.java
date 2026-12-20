@@ -364,6 +364,7 @@ public class Stream extends AbstractStream implements HeaderEmitter, HeaderValid
     @Override
     public void validateHeaders() throws StreamException {
         if (headerException != null) {
+            handler.getHpackDecoder().setHeaderEmitter(Http2UpgradeHandler.HEADER_SINK);
             throw headerException;
         }
     }

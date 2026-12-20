@@ -253,6 +253,12 @@ class Http2Parser {
         if (endOfHeaders) {
             output.headersEnd(streamId);
         } else {
+            try {
+                validateHeaders();
+            } catch (StreamException se) {
+                clearHeaderReadBuffer();
+                throw se;
+            }
             headersCurrentStream = streamId;
         }
 
@@ -290,6 +296,7 @@ class Http2Parser {
         long errorCode = ByteUtil.getFourBytes(payload, 0);
         output.reset(streamId, errorCode);
         headersCurrentStream = -1;
+        clearHeaderReadBuffer();
         headersEndStream = false;
     }
 
@@ -393,6 +400,18 @@ class Http2Parser {
             if (endOfStream) {
                 output.receiveEndOfStream(streamId);
             }
+        } else {
+            validateHeaders();
+        }
+    }
+
+
+    private void clearHeaderReadBuffer() {
+        if (headerReadBuffer.capacity() > Constants.DEFAULT_HEADER_READ_BUFFER_SIZE) {
+            // Reset size for new request if the buffer was previously expanded
+            headerReadBuffer = ByteBuffer.allocate(Constants.DEFAULT_HEADER_READ_BUFFER_SIZE);
+        } else {
+            headerReadBuffer.clear();
         }
     }
 
@@ -588,6 +607,14 @@ class Http2Parser {
         HeaderEmitter headerEmitter = hpackDecoder.getHeaderEmitter();
         if (headerEmitter instanceof HeaderValidator) {
             ((HeaderValidator) headerEmitter).setHeaderException(headerException);
+        }
+    }
+
+
+    private void validateHeaders() throws StreamException {
+        HeaderEmitter headerEmitter = hpackDecoder.getHeaderEmitter();
+        if (headerEmitter instanceof HeaderValidator) {
+            ((HeaderValidator) headerEmitter).validateHeaders();
         }
     }
 
