@@ -34,9 +34,10 @@ import java.io.StringReader;
  */
 public class HttpParser {
 
-    // Arrays used by isToken(), isHex()
+    // Arrays used by isToken(), isHex(), isControl()
     private static final boolean isToken[] = new boolean[128];
     private static final boolean isHex[] = new boolean[128];
+    private static final boolean isControl[] = new boolean[128];
 
     static {
         // Setup the flag arrays
@@ -57,6 +58,13 @@ public class HttpParser {
                 isHex[i] = true;
             } else {
                 isHex[i] = false;
+            }
+
+            // Control> 0-31, 127
+            if (i < 32 || i == 127) {
+                isControl[i] = true;
+            } else {
+                isControl[i] = false;
             }
         }
     }
@@ -91,7 +99,7 @@ public class HttpParser {
         return result.toString();
     }
 
-    static boolean isToken(int c) {
+    public static boolean isToken(int c) {
         // Fast for correct values, slower for incorrect ones
         try {
             return isToken[c];
@@ -108,6 +116,18 @@ public class HttpParser {
             return false;
         }
     }
+
+
+    public static boolean isControl(int c) {
+        // Fast for valid control characters, slower for some incorrect
+        // ones
+        try {
+            return isControl[c];
+        } catch (ArrayIndexOutOfBoundsException ex) {
+            return false;
+        }
+    }
+
 
     // Skip any LWS and return the next char
     static int skipLws(StringReader input, boolean withReset) throws IOException {
