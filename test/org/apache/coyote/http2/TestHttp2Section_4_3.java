@@ -200,6 +200,46 @@ public class TestHttp2Section_4_3 extends Http2TestBase {
     }
 
 
+    @Test
+    public void testHeaderLargerThanDefaultReadBuffer() throws Exception {
+        // HTTP2 upgrade
+        http2Connect();
+
+        // A header block larger than the default (1024 byte) header read
+        // buffer. Without expanding the buffer, the parser could never make
+        // progress decoding it.
+        StringBuilder largeValue = new StringBuilder(4000);
+        for (int i = 0; i < 4000; i++) {
+            largeValue.append('x');
+        }
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(8192);
+
+        List<Header> headers = new ArrayList<>(5);
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":scheme", "http"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header(":authority", "localhost:" + getPort()));
+        headers.add(new Header("x-large", largeValue.toString()));
+
+        buildGetRequest(frameHeader, headersPayload, null, headers, 3);
+        Assert.assertTrue(headersPayload.limit() > 1024);
+        writeFrame(frameHeader, headersPayload);
+
+        parser.readFrame(true);
+        parser.readFrame(true);
+        Assert.assertEquals(getSimpleResponseTrace(3), output.getTrace());
+        output.clearTrace();
+
+        // The buffer must be usable for a following request
+        sendSimpleGetRequest(5);
+        parser.readFrame(true);
+        parser.readFrame(true);
+        Assert.assertEquals(getSimpleResponseTrace(5), output.getTrace());
+    }
+
+
     /**
      * A header field ({@code badHeaderName} / {@code badHeaderValue}) that
      * {@link Stream#emitHeader(String, String, boolean)} rejects is a stream

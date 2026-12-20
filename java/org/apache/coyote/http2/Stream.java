@@ -30,13 +30,14 @@ import org.apache.coyote.OutputBuffer;
 import org.apache.coyote.Request;
 import org.apache.coyote.Response;
 import org.apache.coyote.http2.HpackDecoder.HeaderEmitter;
+import org.apache.coyote.http2.HpackDecoder.HeaderValidator;
 import org.apache.juli.logging.Log;
 import org.apache.juli.logging.LogFactory;
 import org.apache.tomcat.util.buf.ByteChunk;
 import org.apache.tomcat.util.http.parser.HttpParser;
 import org.apache.tomcat.util.res.StringManager;
 
-public class Stream extends AbstractStream implements HeaderEmitter {
+public class Stream extends AbstractStream implements HeaderEmitter, HeaderValidator {
 
     private static final Log log = LogFactory.getLog(Stream.class);
     private static final StringManager sm = StringManager.getManager(Stream.class);
@@ -345,6 +346,14 @@ public class Stream extends AbstractStream implements HeaderEmitter {
     }
 
 
+    @Override
+    public void setHeaderException(StreamException streamException) {
+        if (headerException == null) {
+            headerException = streamException;
+        }
+    }
+
+
     /**
      * Trigger the stream error for the first invalid header field (if any)
      * found while decoding the header block. This is called once the header
@@ -352,7 +361,8 @@ public class Stream extends AbstractStream implements HeaderEmitter {
      *
      * @throws StreamException if an invalid header field was found
      */
-    void validateHeaders() throws StreamException {
+    @Override
+    public void validateHeaders() throws StreamException {
         if (headerException != null) {
             throw headerException;
         }

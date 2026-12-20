@@ -17,16 +17,29 @@
 package org.apache.coyote.http2;
 
 import org.apache.coyote.http2.HpackDecoder.HeaderEmitter;
+import org.apache.coyote.http2.HpackDecoder.HeaderValidator;
 
 /**
  * Purpose of this class is to silently swallow any headers. It is used once
  * the connection close process has started if headers for new streams are
  * received.
  */
-public class HeaderSink implements HeaderEmitter {
+public class HeaderSink implements HeaderEmitter, HeaderValidator {
 
     @Override
     public void emitHeader(String name, String value, boolean neverIndex) {
         // NO-OP
+    }
+
+    @Override
+    public void validateHeaders() throws StreamException {
+        // NO-OP
+    }
+
+    @Override
+    public void setHeaderException(StreamException streamException) {
+        // NO-OP
+        // The connection is already closing so no need to process additional
+        // errors
     }
 }

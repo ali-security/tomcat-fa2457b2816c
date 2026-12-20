@@ -22,8 +22,10 @@ import java.nio.charset.StandardCharsets;
 
 import org.apache.coyote.ProtocolException;
 import org.apache.coyote.http2.HpackDecoder.HeaderEmitter;
+import org.apache.coyote.http2.HpackDecoder.HeaderValidator;
 import org.apache.juli.logging.Log;
 import org.apache.juli.logging.LogFactory;
+import org.apache.tomcat.util.buf.ByteBufferUtils;
 import org.apache.tomcat.util.res.StringManager;
 
 class Http2Parser {
@@ -40,7 +42,8 @@ class Http2Parser {
     private final byte[] frameHeaderBuffer = new byte[9];
 
     private volatile HpackDecoder hpackDecoder;
-    private final ByteBuffer headerReadBuffer = ByteBuffer.allocate(1024);
+    private volatile ByteBuffer headerReadBuffer =
+            ByteBuffer.allocate(Constants.DEFAULT_HEADER_READ_BUFFER_SIZE);
     private volatile int headersCurrentStream = -1;
     private volatile boolean headersEndStream = false;
 
@@ -243,7 +246,7 @@ class Http2Parser {
 
         boolean endOfHeaders = Flags.isEndOfHeaders(flags);
 
-        readHeaderBlock(payloadSize, endOfHeaders);
+        readHeaderBlock(streamId, payloadSize, endOfHeaders);
 
         swallow(streamId, padLength, true);
 
@@ -378,7 +381,7 @@ class Http2Parser {
         }
 
         boolean endOfHeaders = Flags.isEndOfHeaders(flags);
-        readHeaderBlock(payloadSize, endOfHeaders);
+        readHeaderBlock(streamId, payloadSize, endOfHeaders);
 
         if (endOfHeaders) {
             // Reset the header block state before completing the headers as
@@ -394,11 +397,32 @@ class Http2Parser {
     }
 
 
-    private void readHeaderBlock(int payloadSize, boolean endOfHeaders)
+    private void readHeaderBlock(int streamId, int payloadSize, boolean endOfHeaders)
             throws Http2Exception, IOException {
 
-        while (payloadSize > 0) {
-            int toRead = Math.min(headerReadBuffer.remaining(), payloadSize);
+        if (log.isDebugEnabled()) {
+            log.debug(sm.getString("http2Parser.processFrameHeaders.payload", connectionId,
+                    Integer.valueOf(streamId), Integer.valueOf(payloadSize)));
+        }
+
+        int remaining = payloadSize;
+
+        while (remaining > 0) {
+            if (headerReadBuffer.remaining() == 0) {
+                // Buffer needs expansion
+                int newSize;
+                if (headerReadBuffer.capacity() < payloadSize) {
+                    // First step, expand to the current payload. That should
+                    // cover most cases.
+                    newSize = payloadSize;
+                } else {
+                    // Header must be spread over multiple frames. Keep doubling
+                    // buffer size until the header can be read.
+                    newSize = headerReadBuffer.capacity() * 2;
+                }
+                headerReadBuffer = ByteBufferUtils.expand(headerReadBuffer, newSize);
+            }
+            int toRead = Math.min(headerReadBuffer.remaining(), remaining);
             // headerReadBuffer in write mode
             input.fill(true, headerReadBuffer, toRead);
             // switch to read mode
@@ -412,13 +436,38 @@ class Http2Parser {
             }
             // switches to write mode
             headerReadBuffer.compact();
-            payloadSize -= toRead;
+            remaining -= toRead;
+
+            if (hpackDecoder.isHeaderCountExceeded()) {
+                StreamException headerException = new StreamException(sm.getString(
+                        "http2Parser.headerLimitCount", connectionId, Integer.valueOf(streamId)),
+                        Http2Error.ENHANCE_YOUR_CALM, streamId);
+                setHeaderException(headerException);
+            }
+
+            if (hpackDecoder.isHeaderSizeExceeded(headerReadBuffer.position())) {
+                StreamException headerException = new StreamException(sm.getString(
+                        "http2Parser.headerLimitSize", connectionId, Integer.valueOf(streamId)),
+                        Http2Error.ENHANCE_YOUR_CALM, streamId);
+                setHeaderException(headerException);
+            }
+
+            if (hpackDecoder.isHeaderSwallowSizeExceeded(headerReadBuffer.position())) {
+                throw new ConnectionException(sm.getString("http2Parser.headerLimitSize",
+                        connectionId, Integer.valueOf(streamId)), Http2Error.ENHANCE_YOUR_CALM);
+            }
         }
 
         if (headerReadBuffer.position() > 0 && endOfHeaders) {
             throw new ConnectionException(
                     sm.getString("http2Parser.processFrameHeaders.decodingDataLeft"),
                     Http2Error.COMPRESSION_ERROR);
+        }
+
+        // Reset size for new request if the buffer was previously expanded
+        if (endOfHeaders &&
+                headerReadBuffer.capacity() > Constants.DEFAULT_HEADER_READ_BUFFER_SIZE) {
+            headerReadBuffer = ByteBuffer.allocate(Constants.DEFAULT_HEADER_READ_BUFFER_SIZE);
         }
     }
 
@@ -531,6 +580,14 @@ class Http2Parser {
             readFrame(true, FrameType.SETTINGS);
         } catch (IOException ioe) {
             throw new ProtocolException(sm.getString("http2Parser.preface.io"), ioe);
+        }
+    }
+
+
+    private void setHeaderException(StreamException headerException) {
+        HeaderEmitter headerEmitter = hpackDecoder.getHeaderEmitter();
+        if (headerEmitter instanceof HeaderValidator) {
+            ((HeaderValidator) headerEmitter).setHeaderException(headerException);
         }
     }
 
