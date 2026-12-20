@@ -24,6 +24,7 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 
 import javax.net.SocketFactory;
@@ -178,6 +179,34 @@ public abstract class Http2TestBase extends TomcatBaseTest {
         headers.addValue(":path").setString(url);
         headers.addValue(":authority").setString("localhost:" + getPort());
         hpackEncoder.encode(headers, headersPayload);
+        if (padding != null) {
+            headersPayload.put(padding);
+        }
+        headersPayload.flip();
+
+        ByteUtil.setThreeBytes(frameHeader, 0, headersPayload.limit());
+        frameHeader[3] = FrameType.HEADERS.getIdByte();
+        // Flags. end of headers (0x04). end of stream (0x01)
+        frameHeader[4] = 0x05;
+        if (padding != null) {
+            frameHeader[4] += 0x08;
+        }
+        // Stream id
+        ByteUtil.set31Bits(frameHeader, 5, streamId);
+    }
+
+
+    protected void buildGetRequest(byte[] frameHeader, ByteBuffer headersPayload, byte[] padding,
+            List<Header> headers, int streamId) {
+        if (padding != null) {
+            headersPayload.put((byte) (0xFF & padding.length));
+        }
+        MimeHeaders mimeHeaders = new MimeHeaders();
+        for (Header header : headers) {
+            mimeHeaders.addValue(header.getName()).setString(header.getValue());
+        }
+        // Don't force lower case to allow testing with upper case field names
+        hpackEncoder.encode(mimeHeaders, headersPayload, false);
         if (padding != null) {
             headersPayload.put(padding);
         }
@@ -903,6 +932,25 @@ public abstract class Http2TestBase extends TomcatBaseTest {
 
         public String getTrace() {
             return trace.toString();
+        }
+    }
+
+
+    protected static class Header {
+        private final String name;
+        private final String value;
+
+        public Header(String name, String value) {
+            this.name = name;
+            this.value = value;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public String getValue() {
+            return value;
         }
     }
 

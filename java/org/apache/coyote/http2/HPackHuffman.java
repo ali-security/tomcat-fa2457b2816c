@@ -438,7 +438,8 @@ public class HPackHuffman {
             if(forceLowercase) {
                 c = Hpack.toLower(c);
             }
-            HuffmanCode code = HUFFMAN_CODES[c];
+            // Mask to the octet value so obs-text (0x80 to 0xFF) is encoded
+            HuffmanCode code = HUFFMAN_CODES[c & 0xFF];
             length += code.length;
         }
         int byteLength = length / 8 + (length % 8 == 0 ? 0 : 1);
@@ -454,7 +455,8 @@ public class HPackHuffman {
             if(forceLowercase) {
                 c = Hpack.toLower(c);
             }
-            HuffmanCode code = HUFFMAN_CODES[c];
+            // Mask to the octet value so obs-text (0x80 to 0xFF) is encoded
+            HuffmanCode code = HUFFMAN_CODES[c & 0xFF];
             if (code.length + bytePos <= 8) {
                 //it fits in the current byte
                 currentBufferByte |= ((code.value & 0xFF) << 8 - (code.length + bytePos));

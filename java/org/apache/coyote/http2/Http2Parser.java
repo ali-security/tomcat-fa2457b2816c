@@ -381,11 +381,14 @@ class Http2Parser {
         readHeaderBlock(payloadSize, endOfHeaders);
 
         if (endOfHeaders) {
-            output.headersEnd(streamId);
+            // Reset the header block state before completing the headers as
+            // that may trigger a stream error for an invalid header field
             headersCurrentStream = -1;
-            if (headersEndStream) {
+            boolean endOfStream = headersEndStream;
+            headersEndStream = false;
+            output.headersEnd(streamId);
+            if (endOfStream) {
                 output.receiveEndOfStream(streamId);
-                headersEndStream = false;
             }
         }
     }
@@ -580,7 +583,7 @@ class Http2Parser {
 
         // Header frames
         HeaderEmitter headersStart(int streamId) throws Http2Exception;
-        void headersEnd(int streamId) throws ConnectionException;
+        void headersEnd(int streamId) throws Http2Exception;
 
         // Priority frames (also headers)
         void reprioritise(int streamId, int parentStreamId, boolean exclusive, int weight)

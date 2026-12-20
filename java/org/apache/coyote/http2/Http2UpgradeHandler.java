@@ -1341,10 +1341,14 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
 
     @Override
-    public void headersEnd(int streamId) throws ConnectionException {
+    public void headersEnd(int streamId) throws Http2Exception {
         setMaxProcessedStream(streamId);
         Stream stream = getStream(streamId, connectionState.get().isNewStreamAllowed());
         if (stream != null) {
+            // Trigger the stream error for any invalid header field now that
+            // the complete header block has been decoded
+            stream.validateHeaders();
+
             // Match host name with SNI if required
             stream.checkSni();
 

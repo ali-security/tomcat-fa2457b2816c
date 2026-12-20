@@ -32,11 +32,60 @@ import org.apache.tomcat.util.http.MimeHeaders;
  */
 public class TestHttp2Section_8_1 extends Http2TestBase {
 
+    private static final String TRAILER_HEADER_NAME = "x-trailertest";
+
     @Test
     public void testPostWithContinuation() throws Exception {
         http2Connect();
 
     }
+
+    @Test
+    public void testPostWithInvalidTrailerHeaderValue() throws Exception {
+        http2Connect();
+
+        byte[] headersFrameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+        byte[] dataFrameHeader = new byte[9];
+        ByteBuffer dataPayload = ByteBuffer.allocate(256);
+
+        buildPostRequest(headersFrameHeader, headersPayload, false,
+                dataFrameHeader, dataPayload, null, 3);
+        // Trailers follow so the data frame must not end the stream
+        dataFrameHeader[4] = 0x00;
+
+        // Trailer field with a field value that contains CRLF
+        byte[] trailerFrameHeader = new byte[9];
+        ByteBuffer trailerPayload = ByteBuffer.allocate(256);
+        MimeHeaders trailerHeaders = new MimeHeaders();
+        trailerHeaders.addValue(TRAILER_HEADER_NAME).setString("a\r\nx-injected: b");
+        hpackEncoder.encode(trailerHeaders, trailerPayload);
+        trailerPayload.flip();
+        ByteUtil.setThreeBytes(trailerFrameHeader, 0, trailerPayload.limit());
+        trailerFrameHeader[3] = FrameType.HEADERS.getIdByte();
+        // Flags. end of headers (0x04) and end of stream (0x01)
+        trailerFrameHeader[4] = 0x05;
+        ByteUtil.set31Bits(trailerFrameHeader, 5, 3);
+
+        // Write the headers
+        writeFrame(headersFrameHeader, headersPayload);
+        // Body
+        writeFrame(dataFrameHeader, dataPayload);
+        // Trailers
+        writeFrame(trailerFrameHeader, trailerPayload);
+
+        // Window updates for the body (if any) then the stream reset
+        int count = 0;
+        while (count < 10 && !output.getTrace().contains("3-RST-")) {
+            parser.readFrame(true);
+            count++;
+        }
+
+        String trace = output.getTrace();
+        Assert.assertTrue(trace, trace.contains("3-RST-[1]"));
+        Assert.assertFalse(trace, trace.contains("3-Header-[:status]-[200]"));
+    }
+
 
     @Test
     public void testSendAck() throws Exception {

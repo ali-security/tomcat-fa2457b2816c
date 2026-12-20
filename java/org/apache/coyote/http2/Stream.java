@@ -33,6 +33,7 @@ import org.apache.coyote.http2.HpackDecoder.HeaderEmitter;
 import org.apache.juli.logging.Log;
 import org.apache.juli.logging.LogFactory;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.http.parser.HttpParser;
 import org.apache.tomcat.util.res.StringManager;
 
 public class Stream extends AbstractStream implements HeaderEmitter {
@@ -62,6 +63,14 @@ public class Stream extends AbstractStream implements HeaderEmitter {
     private final Response coyoteResponse = new Response();
     private final StreamInputBuffer inputBuffer;
     private final StreamOutputBuffer outputBuffer = new StreamOutputBuffer();
+    /*
+     * The first invalid header field (if any) found while decoding the header
+     * block. Decoding of the header block continues after an invalid field has
+     * been found so that the HPACK dynamic table remains in sync with the
+     * client. The resulting stream error is triggered once the header block
+     * has been completely decoded.
+     */
+    private volatile StreamException headerException = null;
 
 
     public Stream(Integer identifier, Http2UpgradeHandler handler) {
@@ -215,6 +224,75 @@ public class Stream extends AbstractStream implements HeaderEmitter {
                     name, value));
         }
 
+        if (headerException != null) {
+            // Don't bother processing the header since the stream is going to
+            // be reset anyway
+            return;
+        }
+
+        /*
+         * Validate field name. Field names must be tokens and must be lower
+         * case. Any violation is a stream error (rather than an HpackException
+         * which would trigger a connection error) and the remainder of the
+         * header block continues to be decoded so that the HPACK dynamic table
+         * remains in sync with the client.
+         */
+        if (name.length() == 0) {
+            headerException = new StreamException(sm.getString("stream.header.empty",
+                    getConnectionId(), getIdentifier()), Http2Error.PROTOCOL_ERROR,
+                    getIdentifier().intValue());
+            // No need for further processing. The stream will be reset.
+            return;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            // Skip pseudo headers
+            if (i == 0 && c == ':') {
+                continue;
+            }
+            if (!HttpParser.isToken(c) || Character.isUpperCase(c)) {
+                headerException = new StreamException(sm.getString(
+                        "stream.header.name.invalidCharacter", getConnectionId(), getIdentifier(),
+                        Character.toString(c), name), Http2Error.PROTOCOL_ERROR,
+                        getIdentifier().intValue());
+                // No need for further processing. The stream will be reset.
+                return;
+            }
+        }
+
+        // Validate field value
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (i == 0) {
+                if (!HttpParser.isFieldVChar(c)) {
+                    headerException = new StreamException(sm.getString(
+                            "stream.header.value.invalidCharacter.start", getConnectionId(),
+                            getIdentifier(), Character.toString(c), value),
+                            Http2Error.PROTOCOL_ERROR, getIdentifier().intValue());
+                    // No need for further processing. The stream will be reset.
+                    return;
+                }
+            } else if (i == value.length() - 1) {
+                if (!HttpParser.isFieldVChar(c)) {
+                    headerException = new StreamException(sm.getString(
+                            "stream.header.value.invalidCharacter.end", getConnectionId(),
+                            getIdentifier(), Character.toString(c), value),
+                            Http2Error.PROTOCOL_ERROR, getIdentifier().intValue());
+                    // No need for further processing. The stream will be reset.
+                    return;
+                }
+            } else {
+                if (!HttpParser.isFieldContent(c)) {
+                    headerException = new StreamException(sm.getString(
+                            "stream.header.value.invalidCharacter", getConnectionId(),
+                            getIdentifier(), Character.toString(c), value),
+                            Http2Error.PROTOCOL_ERROR, getIdentifier().intValue());
+                    // No need for further processing. The stream will be reset.
+                    return;
+                }
+            }
+        }
+
         switch(name) {
         case ":method": {
             coyoteRequest.method().setString(value);
@@ -249,12 +327,34 @@ public class Stream extends AbstractStream implements HeaderEmitter {
             break;
         }
         default: {
+            if (name.charAt(0) == ':') {
+                // Only the pseudo headers defined by RFC 7540 are permitted
+                headerException = new StreamException(sm.getString(
+                        "stream.header.unknownPseudoHeader", getConnectionId(), getIdentifier(),
+                        name), Http2Error.PROTOCOL_ERROR, getIdentifier().intValue());
+                // No need for further processing. The stream will be reset.
+                return;
+            }
             if ("expect".equals(name) && "100-continue".equals(value)) {
                 coyoteRequest.setExpectation(true);
             }
             // Assume other HTTP header
             coyoteRequest.getMimeHeaders().addValue(name).setString(value);
         }
+        }
+    }
+
+
+    /**
+     * Trigger the stream error for the first invalid header field (if any)
+     * found while decoding the header block. This is called once the header
+     * block has been completely decoded.
+     *
+     * @throws StreamException if an invalid header field was found
+     */
+    void validateHeaders() throws StreamException {
+        if (headerException != null) {
+            throw headerException;
         }
     }
 

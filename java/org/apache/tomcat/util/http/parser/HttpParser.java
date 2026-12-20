@@ -38,6 +38,10 @@ public class HttpParser {
     private static final boolean isToken[] = new boolean[128];
     private static final boolean isHex[] = new boolean[128];
     private static final boolean isControl[] = new boolean[128];
+    // Arrays used by isFieldVChar(), isFieldContent(). These cover the full
+    // octet range since obs-text (0x80 to 0xFF) is valid in field values.
+    private static final boolean isFieldVChar[] = new boolean[256];
+    private static final boolean isFieldContent[] = new boolean[256];
 
     static {
         // Setup the flag arrays
@@ -65,6 +69,18 @@ public class HttpParser {
                 isControl[i] = true;
             } else {
                 isControl[i] = false;
+            }
+        }
+
+        for (int i = 0; i < 256; i++) {
+            // field-vchar is VCHAR / obs-text
+            if (i > 32 && i < 127 || i > 127) {
+                isFieldVChar[i] = true;
+            }
+
+            // field-content  = field-vchar [ 1*( SP / HTAB / field-vchar ) field-vchar ]
+            if (isFieldVChar[i] || i == '\t' || i == ' ') {
+                isFieldContent[i] = true;
             }
         }
     }
@@ -123,6 +139,26 @@ public class HttpParser {
         // ones
         try {
             return isControl[c];
+        } catch (ArrayIndexOutOfBoundsException ex) {
+            return false;
+        }
+    }
+
+
+    public static boolean isFieldVChar(int c) {
+        // Fast for valid field-vchar characters, slower for some incorrect ones
+        try {
+            return isFieldVChar[c];
+        } catch (ArrayIndexOutOfBoundsException ex) {
+            return false;
+        }
+    }
+
+
+    public static boolean isFieldContent(int c) {
+        // Fast for valid field-content characters, slower for some incorrect ones
+        try {
+            return isFieldContent[c];
         } catch (ArrayIndexOutOfBoundsException ex) {
             return false;
         }
