@@ -19,6 +19,9 @@ package org.apache.tomcat.util.http.parser;
 import java.io.IOException;
 import java.io.StringReader;
 
+import org.apache.juli.logging.Log;
+import org.apache.juli.logging.LogFactory;
+
 /**
  * HTTP header value parser implementation. Parsing HTTP headers as per RFC2616
  * is not always as simple as it first appears. For headers that only use tokens
@@ -34,19 +37,38 @@ import java.io.StringReader;
  */
 public class HttpParser {
 
-    // Arrays used by isToken(), isHex(), isControl()
+    private static final Log log = LogFactory.getLog(HttpParser.class);
+
+    // Arrays used by isToken(), isHex(), isControl(), isNotRequestTarget(),
+    // isHttpProtocol()
     private static final boolean isToken[] = new boolean[128];
     private static final boolean isHex[] = new boolean[128];
     private static final boolean isControl[] = new boolean[128];
+    private static final boolean isNotRequestTarget[] = new boolean[128];
+    private static final boolean isHttpProtocol[] = new boolean[128];
+    private static final boolean requestTargetAllow[] = new boolean[128];
     // Arrays used by isFieldVChar(), isFieldContent(). These cover the full
     // octet range since obs-text (0x80 to 0xFF) is valid in field values.
     private static final boolean isFieldVChar[] = new boolean[256];
     private static final boolean isFieldContent[] = new boolean[256];
 
     static {
+        String prop = System.getProperty("tomcat.util.http.parser.HttpParser.requestTargetAllow");
+        if (prop != null) {
+            for (int i = 0; i < prop.length(); i++) {
+                char c = prop.charAt(i);
+                if (c == '{' || c == '}' || c == '|') {
+                    requestTargetAllow[c] = true;
+                } else {
+                    log.warn("HttpParser: Character '" + c + "' is not allowed and will continue "
+                        + "being rejected.");
+                }
+            }
+        }
+
         // Setup the flag arrays
         for (int i = 0; i < 128; i++) {
-            if (i <= 32) { // includes '\t' and ' '
+            if (i <= 32 || i == 127) { // includes '\t', ' ' and DEL
                 isToken[i] = false;
             } else if (i == '(' || i == ')' || i == '<' || i == '>'  || i == '@'  ||
                        i == ',' || i == ';' || i == ':' || i == '\\' || i == '\"' ||
@@ -69,6 +91,23 @@ public class HttpParser {
                 isControl[i] = true;
             } else {
                 isControl[i] = false;
+            }
+
+            // Not valid for request target.
+            // Combination of multiple rules from RFC7230 and RFC 3986. Must be
+            // ASCII, no controls plus a few additional characters excluded
+            if (isControl[i] ||
+                    i == ' ' || i == '\"' || i == '#' || i == '<' || i == '>' || i == '\\' ||
+                    i == '^' || i == '`'  || i == '{' || i == '|' || i == '}') {
+                if (!requestTargetAllow[i]) {
+                    isNotRequestTarget[i] = true;
+                }
+            }
+
+            // Not valid for HTTP protocol
+            // "HTTP/" DIGIT "." DIGIT
+            if (i == 'H' || i == 'T' || i == 'P' || i == '/' || i == '.' || (i >= '0' && i <= '9')) {
+                isHttpProtocol[i] = true;
             }
         }
 
@@ -139,6 +178,28 @@ public class HttpParser {
         // ones
         try {
             return isControl[c];
+        } catch (ArrayIndexOutOfBoundsException ex) {
+            return false;
+        }
+    }
+
+
+    public static boolean isNotRequestTarget(int c) {
+        // Fast for valid request target characters, slower for some incorrect
+        // ones. Anything outside of ASCII is not valid.
+        try {
+            return isNotRequestTarget[c];
+        } catch (ArrayIndexOutOfBoundsException ex) {
+            return true;
+        }
+    }
+
+
+    public static boolean isHttpProtocol(int c) {
+        // Fast for valid HTTP protocol characters, slower for some incorrect
+        // ones
+        try {
+            return isHttpProtocol[c];
         } catch (ArrayIndexOutOfBoundsException ex) {
             return false;
         }

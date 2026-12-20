@@ -47,6 +47,7 @@ public class TestHttpParser {
         Assert.assertFalse("CR is not a token", HttpParser.isToken('\r'));
         Assert.assertFalse("LF is not a token", HttpParser.isToken('\n'));
         Assert.assertFalse("':' is not a token", HttpParser.isToken(':'));
+        Assert.assertFalse("DEL is not a token", HttpParser.isToken(127));
         // obs-text (signed bytes 0x80 to 0xFF) is not a token character
         for (int i = Byte.MIN_VALUE; i < 0; i++) {
             Assert.assertFalse(HttpParser.isToken((byte) i));
@@ -96,6 +97,39 @@ public class TestHttpParser {
     public void testNonAsciiNotToken() {
         for (int i = 128; i < 256; i++) {
             Assert.assertFalse("Character [" + i + "]", HttpParser.isToken(i));
+        }
+    }
+
+
+    @Test
+    public void testNotRequestTarget() {
+        String invalid = " \"#<>\\^`{|}";
+        for (int i = 0; i < 128; i++) {
+            boolean expected = i < 32 || i == 127 || invalid.indexOf(i) > -1;
+            Assert.assertEquals("Character [" + i + "]", Boolean.valueOf(expected),
+                    Boolean.valueOf(HttpParser.isNotRequestTarget(i)));
+        }
+        // Anything outside of ASCII is not valid
+        for (int i = 128; i < 256; i++) {
+            Assert.assertTrue("Character [" + i + "]", HttpParser.isNotRequestTarget(i));
+        }
+        // Signed bytes as read from the network buffer
+        for (int i = Byte.MIN_VALUE; i < 0; i++) {
+            Assert.assertTrue("Byte [" + i + "]", HttpParser.isNotRequestTarget((byte) i));
+        }
+    }
+
+
+    @Test
+    public void testHttpProtocol() {
+        String valid = "HTP/.0123456789";
+        for (int i = 0; i < 256; i++) {
+            boolean expected = i < 128 && valid.indexOf(i) > -1;
+            Assert.assertEquals("Character [" + i + "]", Boolean.valueOf(expected),
+                    Boolean.valueOf(HttpParser.isHttpProtocol(i)));
+        }
+        for (int i = Byte.MIN_VALUE; i < 0; i++) {
+            Assert.assertFalse("Byte [" + i + "]", HttpParser.isHttpProtocol((byte) i));
         }
     }
 }

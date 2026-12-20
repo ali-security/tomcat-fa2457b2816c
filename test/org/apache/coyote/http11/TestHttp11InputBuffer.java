@@ -617,6 +617,86 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
 
 
     @Test
+    public void testInvalidRequestTargetCharacters() throws Exception {
+        // Characters that must be %nn encoded in the request target. A
+        // response splitting / cache poisoning attack relies on a proxy that
+        // treats these differently to Tomcat.
+        String[] invalid = new String[] { "\"", "<", ">", "\\", "^", "`", "{", "|", "}",
+                "\u0000", "\u007f", "\u00a1", "\u00ff" };
+        String[] requestLines = new String[invalid.length * 2];
+        for (int i = 0; i < invalid.length; i++) {
+            requestLines[i * 2] = "GET /test?a=" + invalid[i] + " HTTP/1.1";
+            requestLines[i * 2 + 1] = "GET /te" + invalid[i] + "st HTTP/1.1";
+        }
+        doTestInvalidRequestLines(requestLines);
+    }
+
+
+    @Test
+    public void testInvalidRequestTargetScriptInjection() throws Exception {
+        doTestInvalidRequestLines("GET /test?<script>alert(1)</script> HTTP/1.1");
+    }
+
+
+    @Test
+    public void testInvalidHttpProtocolCharacters() throws Exception {
+        doTestInvalidRequestLines(
+                "GET /test HTTP/1.1x",
+                "GET /test HTTP/1.1<script>",
+                "GET /test HTTP/1.1\u0000",
+                "GET /test HTTP/1.1 X-Injected: a");
+    }
+
+
+    @Test
+    public void testValidRequestTarget() {
+        String[] request = new String[1];
+        request[0] =
+                "GET /test?a=b&c=%7Bd%7D;e=f:g@h!$'()*+,~ HTTP/1.1" + SimpleHttpClient.CRLF +
+                "Host: localhost:8080" + SimpleHttpClient.CRLF +
+                "Connection: close" + SimpleHttpClient.CRLF +
+                SimpleHttpClient.CRLF;
+
+        InvalidClient client = new InvalidClient(request);
+
+        client.doRequest();
+        assertTrue(client.getResponseLine(), client.isResponse200());
+    }
+
+
+    private void doTestInvalidRequestLines(String... requestLines) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        Context root = tomcat.addContext("", TEMP_DIR);
+        Tomcat.addServlet(root, "test", new TesterServlet());
+        root.addServletMappingDecoded("/test", "test");
+
+        tomcat.start();
+
+        for (String requestLine : requestLines) {
+            SimpleHttpClient client = new SimpleHttpClient() {
+                @Override
+                public boolean isResponseBodyOK() {
+                    return true;
+                }
+            };
+            client.setPort(getPort());
+            client.setRequest(new String[] {
+                    requestLine + SimpleHttpClient.CRLF +
+                    "Host: localhost:8080" + SimpleHttpClient.CRLF +
+                    "Connection: close" + SimpleHttpClient.CRLF +
+                    SimpleHttpClient.CRLF });
+
+            client.connect();
+            client.processRequest();
+            client.disconnect();
+
+            assertTrue(requestLine + " -> " + client.getResponseLine(), client.isResponse400());
+        }
+    }
+
+
+    @Test
     public void testInvalidHttp09Method() {
 
         String[] request = new String[1];
