@@ -154,7 +154,7 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
             assertFalse(servlet.getExceptionDuringRead());
         } else {
             if (processException == null) {
-                assertTrue(client.getResponseLine(), client.isResponse500());
+                assertTrue(client.getResponseLine(), client.isResponse400());
             } else {
                 // Use fall-back for checking the error occurred
                 assertTrue(servlet.getExceptionDuringRead());
@@ -264,7 +264,7 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
             assertFalse(servlet.getExceptionDuringRead());
         } else {
             if (processException == null) {
-                assertTrue(client.getResponseLine(), client.isResponse500());
+                assertTrue(client.getResponseLine(), client.isResponse400());
             }
             assertTrue(servlet.getExceptionDuringRead());
         }
@@ -309,7 +309,7 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
         client.processRequest();
         // Expected to fail because the trailers are longer
         // than the set limit of 10 bytes
-        assertTrue(client.isResponse500());
+        assertTrue(client.isResponse400());
     }
 
 
@@ -377,7 +377,7 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
         if (ok) {
             assertTrue(client.isResponse200());
         } else {
-            assertTrue(client.isResponse500());
+            assertTrue(client.isResponse400());
         }
     }
 
@@ -529,10 +529,152 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
             assertEquals(expectReadCount, servlet.getCountRead());
         } else {
             if (processException == null) {
-                assertTrue(client.getResponseLine(), client.isResponse500());
+                assertTrue(client.getResponseLine(), client.isResponse400());
             }
             assertEquals(0, servlet.getCountRead());
             assertTrue(servlet.getExceptionDuringRead());
+        }
+    }
+
+    @Test
+    public void testTrailerHeaderNameNotTokenThrowException() throws Exception {
+        doTestTrailerHeaderNameNotToken(false);
+    }
+
+    @Test
+    public void testTrailerHeaderNameNotTokenSwallowException() throws Exception {
+        doTestTrailerHeaderNameNotToken(true);
+    }
+
+    private void doTestTrailerHeaderNameNotToken(boolean swallowException) throws Exception {
+
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "servlet", new SwallowBodyServlet(swallowException));
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        tomcat.start();
+
+        String[] request = new String[]{
+            "POST / HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: localhost" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: application/x-www-form-urlencoded" + SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "4" + SimpleHttpClient.CRLF +
+            "&b=1" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            "x@trailer: Test" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client = new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        client.connect();
+        client.processRequest();
+        // Expected to fail because of invalid trailer header name
+        assertTrue(client.getResponseLine(), client.isResponse400());
+    }
+
+    @Test
+    public void testTrailerHeaderNameNotTokenSwallowExceptionClosesConnection() throws Exception {
+        // No "Connection: close" so the connection would be kept alive (and
+        // further data on it processed) if the swallowed read error was ignored
+        doTestSwallowedTrailerErrorClosesConnection(-1, "x@trailer: Test");
+    }
+
+    @Test
+    public void testTrailerHeaderTooLargeSwallowExceptionClosesConnection() throws Exception {
+        // The trailer exceeds maxTrailerSize part way through the header. If
+        // the application swallows the resulting read error, the rest of the
+        // trailer must not be processed as a new (smuggled) request on the
+        // same connection.
+        doTestSwallowedTrailerErrorClosesConnection(10,
+                "x-trailer: GET /smuggled HTTP/1.1" + SimpleHttpClient.CRLF +
+                "Host: localhost");
+    }
+
+    private void doTestSwallowedTrailerErrorClosesConnection(int maxTrailerSize, String trailer)
+            throws Exception {
+
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "servlet", new SwallowBodyServlet(true));
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        if (maxTrailerSize > -1) {
+            tomcat.getConnector().setProperty("maxTrailerSize", Integer.toString(maxTrailerSize));
+        }
+
+        tomcat.start();
+
+        String[] request = new String[]{
+            "POST / HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: localhost" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: application/x-www-form-urlencoded" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "4" + SimpleHttpClient.CRLF +
+            "&b=1" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            trailer + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client = new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        // Use a read timeout so a connection that is (incorrectly) kept alive
+        // fails the test rather than hanging it
+        client.connect(10000, 10000);
+        client.processRequest();
+        // The application swallowed the read error but the container must
+        // still report the error and close the connection
+        assertTrue(client.getResponseLine(), client.isResponse400());
+        assertTrue(client.getResponseHeaders().toString(),
+                client.getResponseHeaders().contains("Connection: close"));
+        // Nothing after the invalid trailer may be processed as a new request
+        assertFalse(client.getResponseBody(), client.getResponseBody().contains("HTTP/1.1 "));
+    }
+
+    private static class SwallowBodyServlet extends HttpServlet {
+        private static final long serialVersionUID = 1L;
+
+        private final boolean swallowException;
+
+        SwallowBodyServlet(boolean swallowException) {
+            this.swallowException = swallowException;
+        }
+
+        @Override
+        protected void doPost(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            PrintWriter pw = resp.getWriter();
+
+            // Read the body
+            InputStream is = req.getInputStream();
+            try {
+                while (is.read() > -1) {
+                }
+                pw.write("OK");
+            } catch (IOException ioe) {
+                if (!swallowException) {
+                    throw ioe;
+                }
+            }
         }
     }
 
@@ -567,7 +709,9 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
                 exceptionDuringRead = true;
                 if (!expectPass) { // as expected
                     log(ioe.toString());
-                    resp.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+                    if (!resp.isCommitted()) {
+                        resp.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+                    }
                     return;
                 }
                 throw ioe;
@@ -623,7 +767,9 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
                 exceptionDuringRead = true;
                 if (!expectPass) { // as expected
                     log(ioe.toString());
-                    resp.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+                    if (!resp.isCommitted()) {
+                        resp.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+                    }
                     return;
                 }
                 throw ioe;
