@@ -19,6 +19,9 @@ package org.apache.catalina.session;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -115,6 +118,30 @@ public class TestFileStore {
         Assert.assertTrue(inside.createNewFile());
         fileStore.remove("valid");
         Assert.assertFalse(inside.exists());
+    }
+
+    @Test
+    public void testSymbolicLinkReplacedAfterCheck() throws Exception {
+        File targetFile = new File(storeDir, "target" + ".session");
+        Assert.assertTrue(targetFile.createNewFile());
+        Path link = new File(storeDir, "link" + ".session").toPath();
+        Files.createSymbolicLink(link, targetFile.toPath());
+
+        Method fileMethod = FileStore.class.getDeclaredMethod("file", String.class);
+        fileMethod.setAccessible(true);
+        File checked = (File) fileMethod.invoke(fileStore, "link");
+        Assert.assertNotNull(checked);
+
+        Files.delete(link);
+        Files.createSymbolicLink(link, outsideFile.toPath());
+
+        long outsideLength = outsideFile.length();
+        try (FileOutputStream fos = new FileOutputStream(checked.getAbsolutePath())) {
+            fos.write("session".getBytes("ISO-8859-1"));
+        }
+
+        Assert.assertEquals(outsideLength, outsideFile.length());
+        Assert.assertTrue(targetFile.length() > 0);
     }
 
     private static void delete(File f) {
