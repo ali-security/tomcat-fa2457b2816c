@@ -698,6 +698,41 @@ public class TestDefaultServlet extends TomcatBaseTest {
         tomcat.stop();
     }
 
+    /*
+     * A directory redirect must not generate a protocol relative redirect.
+     */
+    @Test
+    public void testDirectoryRedirectNotProtocolRelative() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        File appDir = new File("test/webapp");
+        Context ctxt = tomcat.addContext("", appDir.getAbsolutePath());
+        Tomcat.addServlet(ctxt, "default", DefaultServlet.class.getName());
+        ctxt.addServletMappingDecoded("/", "default");
+
+        tomcat.start();
+
+        TestCustomErrorClient client = new TestCustomErrorClient(getPort());
+
+        client.reset();
+        client.setRequest(new String[] {
+                "GET //jsp HTTP/1.1" + CRLF +
+                "Host: localhost" + CRLF +
+                "Connection: Close" + CRLF + CRLF });
+        client.connect();
+        client.processRequest();
+        assertTrue(client.getResponseLine(), client.isResponse302());
+        String location = null;
+        for (String header : client.getResponseHeaders()) {
+            if (header.toLowerCase(Locale.ENGLISH).startsWith("location:")) {
+                location = header.substring(9).trim();
+            }
+        }
+        Assert.assertNotNull(location);
+        Assert.assertFalse(location, location.startsWith("//"));
+        Assert.assertEquals("/jsp/", location);
+    }
+
     public static int getUrl(String path, ByteChunk out,
             Map<String, List<String>> resHead) throws IOException {
         out.recycle();
