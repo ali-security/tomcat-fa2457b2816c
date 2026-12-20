@@ -18,14 +18,20 @@ package org.apache.catalina.connector;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
@@ -37,6 +43,8 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import org.junit.Test;
@@ -51,6 +59,14 @@ public class TestSendFile extends TomcatBaseTest{
 
     public static final int ITERATIONS = 10;
     public static final int EXPECTED_CONTENT_LENGTH = 100000;
+
+    /*
+     * Large enough that the sendfile can not be completed by the processor
+     * thread and has to be handed off to the poller (or equivalent).
+     */
+    private static final int LARGE_CONTENT_LENGTH = 16 * 1024 * 1024;
+    private static final int CLIENT_READ_DELAY = 500;
+    private static final int CLIENT_SO_TIMEOUT = 10000;
 
     @Test
     public void testSendFile() throws Exception {
@@ -90,6 +106,129 @@ public class TestSendFile extends TomcatBaseTest{
             }
         }
     }
+
+
+    /*
+     * A sendfile response that is not completed by the processor thread is
+     * completed asynchronously by the poller (or equivalent). The keep-alive
+     * connection must then continue to be processed with every response
+     * matching the request that triggered it (CVE-2017-5651).
+     */
+    @Test
+    public void testKeepAliveAfterSendfile() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        File file = setUpSendfileContext(tomcat, "-keepalive");
+        try {
+            tomcat.start();
+
+            try (Socket socket = new Socket("localhost", getPort())) {
+                socket.setSoTimeout(CLIENT_SO_TIMEOUT);
+                OutputStream os = socket.getOutputStream();
+                InputStream is = new BufferedInputStream(socket.getInputStream());
+
+                for (int i = 0; i < 3; i++) {
+                    writeRequests(os, "/sendfile");
+                    // Don't read straight away so the network buffers fill
+                    // and the sendfile can't complete on the processor thread
+                    Thread.sleep(CLIENT_READ_DELAY);
+                    readResponse(is, file.length());
+
+                    writeRequests(os, "/id?id=" + i);
+                    assertEquals("id=" + i, readResponse(is, -1));
+                }
+            }
+        } finally {
+            file.delete();
+        }
+    }
+
+
+    private File setUpSendfileContext(Tomcat tomcat, String suffix) throws IOException {
+        Context root = tomcat.addContext("", TEMP_DIR);
+
+        File file = generateFile(TEMP_DIR, suffix, LARGE_CONTENT_LENGTH);
+
+        Tomcat.addServlet(root, "sendfile", new WritingServlet(file));
+        root.addServletMappingDecoded("/sendfile", "sendfile");
+        Tomcat.addServlet(root, "id", new IdServlet());
+        root.addServletMappingDecoded("/id", "id");
+
+        return file;
+    }
+
+
+    private static void writeRequests(OutputStream os, String... uris) throws IOException {
+        StringBuilder requests = new StringBuilder();
+        for (String uri : uris) {
+            requests.append("GET ");
+            requests.append(uri);
+            requests.append(" HTTP/1.1\r\n");
+            requests.append("Host: localhost\r\n");
+            requests.append("\r\n");
+        }
+        // Write all the requests in one go so they are pipelined
+        os.write(requests.toString().getBytes(StandardCharsets.ISO_8859_1));
+        os.flush();
+    }
+
+
+    /*
+     * Reads a single 200 response. If expectedFileLength is not negative the
+     * body is expected to be that many 'X' characters (the generated file) and
+     * null is returned. Otherwise the body is returned.
+     */
+    private static String readResponse(InputStream is, long expectedFileLength)
+            throws IOException {
+        String statusLine = readLine(is);
+        assertNotNull("Connection closed before a response was received", statusLine);
+        assertTrue(statusLine, statusLine.startsWith("HTTP/1.1 200"));
+
+        long contentLength = -1;
+        String header = readLine(is);
+        while (header != null && header.length() > 0) {
+            if (header.toLowerCase(Locale.ENGLISH).startsWith("content-length:")) {
+                contentLength = Long.parseLong(header.substring(15).trim());
+            }
+            header = readLine(is);
+        }
+        assertTrue("No content-length header", contentLength > -1);
+
+        if (expectedFileLength > -1) {
+            assertEquals(expectedFileLength, contentLength);
+            for (long i = 0; i < contentLength; i++) {
+                int b = is.read();
+                if (b != 'X') {
+                    fail("Unexpected byte [" + b + "] at position [" + i + "]");
+                }
+            }
+            return null;
+        }
+
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (long i = 0; i < contentLength; i++) {
+            int b = is.read();
+            assertTrue("Connection closed while reading the response body", b > -1);
+            body.write(b);
+        }
+        return new String(body.toByteArray(), StandardCharsets.ISO_8859_1);
+    }
+
+
+    private static String readLine(InputStream is) throws IOException {
+        StringBuilder line = new StringBuilder();
+        int b = is.read();
+        if (b == -1) {
+            return null;
+        }
+        while (b != -1 && b != '\n') {
+            if (b != '\r') {
+                line.append((char) b);
+            }
+            b = is.read();
+        }
+        return line.toString();
+    }
+
 
     public File generateFile(String dir, String suffix, int size) throws IOException {
         String name = "testSendFile-" + System.currentTimeMillis() + suffix + ".txt";
@@ -246,4 +385,23 @@ public class TestSendFile extends TomcatBaseTest{
         }
 
     }
+
+
+    private static class IdServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+
+            byte[] body = ("id=" + req.getParameter("id")).getBytes(
+                    StandardCharsets.ISO_8859_1);
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("ISO-8859-1");
+            resp.setContentLength(body.length);
+            resp.getOutputStream().write(body);
+        }
+    }
+
 }
