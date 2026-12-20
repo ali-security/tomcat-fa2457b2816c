@@ -21,6 +21,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
@@ -29,6 +31,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
 
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertEquals;
@@ -47,6 +52,7 @@ import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.descriptor.web.ErrorPage;
 import org.apache.tomcat.websocket.server.WsContextListener;
 
 public class TestDefaultServlet extends TomcatBaseTest {
@@ -564,6 +570,105 @@ public class TestDefaultServlet extends TomcatBaseTest {
         client.connect();
         client.processRequest();
         assertTrue(client.isResponse404());
+    }
+
+    private static final String ERROR_PAGE_CONTENT = "It is 404.html";
+
+    /*
+     * A DELETE request for a missing resource triggers a 404 that is handled
+     * by a static custom error page. The error dispatch must serve the error
+     * page as if it were a GET request rather than delete it
+     * (CVE-2017-5664).
+     */
+    @Test
+    public void testCustomErrorPageDeleteMissing() throws Exception {
+        doTestCustomErrorPageMethod("DELETE /missing HTTP/1.1" + CRLF +
+                "Host: localhost" + CRLF +
+                "Connection: close" + CRLF + CRLF);
+    }
+
+    /*
+     * As above but the error is triggered by an application servlet.
+     */
+    @Test
+    public void testCustomErrorPageDelete() throws Exception {
+        doTestCustomErrorPageMethod("DELETE /error-trigger HTTP/1.1" + CRLF +
+                "Host: localhost" + CRLF +
+                "Connection: close" + CRLF + CRLF);
+    }
+
+    /*
+     * A PUT request that triggers a 404 that is handled by a static custom
+     * error page. The error dispatch must serve the error page as if it were a
+     * GET request rather than replace it with the request body
+     * (CVE-2017-5664).
+     */
+    @Test
+    public void testCustomErrorPagePut() throws Exception {
+        String body = "Error page replaced";
+        doTestCustomErrorPageMethod("PUT /error-trigger HTTP/1.1" + CRLF +
+                "Host: localhost" + CRLF +
+                "Content-Length: " + body.length() + CRLF +
+                "Connection: close" + CRLF + CRLF +
+                body);
+    }
+
+    private void doTestCustomErrorPageMethod(String request) throws Exception {
+        File appDir = new File(getTemporaryDirectory(), "MyApp");
+        addDeleteOnTearDown(appDir);
+        if (!appDir.mkdirs() && !appDir.isDirectory()) {
+            fail("Unable to create directory [" + appDir + "]");
+        }
+
+        File error404 = new File(appDir, "404.html");
+        try (FileOutputStream fos = new FileOutputStream(error404);
+                Writer w = new OutputStreamWriter(fos, "ISO-8859-1")) {
+            w.write(ERROR_PAGE_CONTENT);
+        }
+
+        Tomcat tomcat = getTomcatInstance();
+        Context ctxt = tomcat.addContext("", appDir.getAbsolutePath());
+
+        // A writable DefaultServlet
+        Wrapper defaultServlet = Tomcat.addServlet(ctxt, "default",
+                DefaultServlet.class.getName());
+        defaultServlet.addInitParameter("readonly", "false");
+        ctxt.addServletMappingDecoded("/", "default");
+
+        Tomcat.addServlet(ctxt, "trigger", new NotFoundServlet());
+        ctxt.addServletMappingDecoded("/error-trigger", "trigger");
+
+        ErrorPage errorPage = new ErrorPage();
+        errorPage.setErrorCode(HttpServletResponse.SC_NOT_FOUND);
+        errorPage.setLocation("/404.html");
+        ctxt.addErrorPage(errorPage);
+
+        tomcat.start();
+
+        TestCustomErrorClient client = new TestCustomErrorClient(getPort());
+        client.reset();
+        client.setRequest(new String[] { request });
+        client.connect();
+        client.processRequest();
+
+        assertTrue(client.getResponseLine(), client.isResponse404());
+        assertEquals(ERROR_PAGE_CONTENT, client.getResponseBody());
+
+        // The error page must not have been modified
+        assertTrue(error404.isFile());
+        assertEquals(ERROR_PAGE_CONTENT, new String(
+                Files.readAllBytes(error404.toPath()), StandardCharsets.ISO_8859_1));
+    }
+
+    private static class NotFoundServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.sendError(HttpServletResponse.SC_NOT_FOUND);
+        }
     }
 
     /*

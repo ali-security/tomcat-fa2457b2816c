@@ -17,11 +17,17 @@
 package org.apache.catalina.servlets;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertEquals;
@@ -35,6 +41,7 @@ import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.descriptor.web.ErrorPage;
 import org.apache.tomcat.websocket.server.WsContextListener;
 
 public class TestWebdavServlet extends TomcatBaseTest {
@@ -337,11 +344,88 @@ public class TestWebdavServlet extends TomcatBaseTest {
     }
 
 
+    private static final String ERROR_PAGE_CONTENT = "It is 404.html";
+
+    /*
+     * A WebDAV specific method (MOVE) for a request that triggers a 404 that is
+     * handled by a static custom error page. The error dispatch must serve the
+     * error page as if it were a GET request rather than move it
+     * (CVE-2017-5664).
+     */
+    @Test
+    public void testCustomErrorPageMove() throws Exception {
+        File appDir = new File(getTemporaryDirectory(), "MyApp");
+        addDeleteOnTearDown(appDir);
+        if (!appDir.mkdirs() && !appDir.isDirectory()) {
+            Assert.fail("Unable to create directory [" + appDir + "]");
+        }
+
+        File error404 = new File(appDir, "404.html");
+        try (FileOutputStream fos = new FileOutputStream(error404);
+                Writer w = new OutputStreamWriter(fos, "ISO-8859-1")) {
+            w.write(ERROR_PAGE_CONTENT);
+        }
+        File moved = new File(appDir, "moved.html");
+
+        Tomcat tomcat = getTomcatInstance();
+        Context ctxt = tomcat.addContext("", appDir.getAbsolutePath());
+
+        // A writable WebdavServlet
+        Wrapper webdavServlet = Tomcat.addServlet(ctxt, "webdav", new WebdavServlet());
+        webdavServlet.addInitParameter("readonly", "false");
+        ctxt.addServletMappingDecoded("/*", "webdav");
+
+        Tomcat.addServlet(ctxt, "trigger", new NotFoundServlet());
+        ctxt.addServletMappingDecoded("/error-trigger", "trigger");
+
+        ErrorPage errorPage = new ErrorPage();
+        errorPage.setErrorCode(HttpServletResponse.SC_NOT_FOUND);
+        errorPage.setLocation("/404.html");
+        ctxt.addErrorPage(errorPage);
+
+        tomcat.start();
+
+        Client client = new Client();
+        client.setPort(getPort());
+
+        // @formatter:off
+        client.setRequest(new String[] {
+                "MOVE /error-trigger HTTP/1.1" + CRLF +
+                    "Host: localhost:" + getPort() + CRLF +
+                    "Destination: /moved.html" + CRLF +
+                    "Connection: Close" + CRLF +
+                    CRLF
+                });
+        // @formatter:on
+        client.connect();
+        client.processRequest(true);
+
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, client.getStatusCode());
+        Assert.assertEquals(ERROR_PAGE_CONTENT, client.getResponseBody());
+
+        // The error page must not have been moved
+        Assert.assertTrue(error404.isFile());
+        Assert.assertFalse(moved.exists());
+    }
+
+
     private static final class Client extends SimpleHttpClient {
 
         @Override
         public boolean isResponseBodyOK() {
             return true;
+        }
+    }
+
+
+    private static class NotFoundServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.sendError(HttpServletResponse.SC_NOT_FOUND);
         }
     }
 
