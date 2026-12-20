@@ -238,6 +238,69 @@ public class TestStandardWrapper extends TomcatBaseTest {
         assertTrue(bc.toString().contains("00-OK"));
     }
 
+    /*
+     * CVE-2018-1305: @ServletSecurity constraints must apply from start-up,
+     * not only once the annotated Servlet has been loaded. A request to a
+     * different Servlet within the annotated Servlet's URL pattern must be
+     * blocked even if the annotated Servlet has never been called.
+     */
+    @Test
+    public void testSecurityAnnotationsUnloadedServletAddServlet() throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "deny", DenyAllServlet.class.getName());
+        ctx.addServletMappingDecoded("/protected/*", "deny");
+        Tomcat.addServlet(ctx, "plain", TestServlet.class.getName());
+        ctx.addServletMappingDecoded("/protected/exact", "plain");
+
+        tomcat.start();
+
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/protected/exact",
+                bc, null, null);
+
+        assertTrue(bc.getLength() > 0);
+        assertEquals(403, rc);
+    }
+
+    @Test
+    public void testSecurityAnnotationsUnloadedServletSci() throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        ctx.addServletContainerInitializer(new ClassNameSCI(), null);
+
+        tomcat.start();
+
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/protected/exact",
+                bc, null, null);
+
+        assertTrue(bc.getLength() > 0);
+        assertEquals(403, rc);
+    }
+
+    public static class ClassNameSCI implements ServletContainerInitializer {
+
+        @Override
+        public void onStartup(Set<Class<?>> c, ServletContext ctx)
+                throws ServletException {
+            ServletRegistration.Dynamic deny =
+                    ctx.addServlet("deny", DenyAllServlet.class.getName());
+            deny.addMapping("/protected/*");
+            ServletRegistration.Dynamic plain =
+                    ctx.addServlet("plain", TestServlet.class.getName());
+            plain.addMapping("/protected/exact");
+        }
+    }
+
     private void doTestSecurityAnnotationsAddServlet(boolean useCreateServlet)
             throws Exception {
 
