@@ -1416,18 +1416,6 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
             stream.checkState(FrameType.HEADERS);
             stream.receivedStartOfHeaders();
             closeIdleStreams(streamId);
-            // Count the stream as active. This is a NO-OP if the stream has
-            // already been added to the count of active streams (e.g. trailer
-            // headers). Note that the stream may have been created by an
-            // earlier PRIORITY frame in which case this is the first time it
-            // is counted as active.
-            stream.incrementActiveRemoteStreamCount();
-            if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.get()) {
-                decrementActiveRemoteStreamCount(stream);
-                throw new StreamException(sm.getString("upgradeHandler.tooManyRemoteStreams",
-                        Long.toString(localSettings.getMaxConcurrentStreams())),
-                        Http2Error.REFUSED_STREAM, streamId);
-            }
             return stream;
         } else {
             if (log.isDebugEnabled()) {
@@ -1481,6 +1469,19 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
             // Match host name with SNI if required
             stream.checkSni();
+
+            // Count the stream as active. This is a NO-OP if the stream has
+            // already been added to the count of active streams (e.g. trailer
+            // headers). Note that the stream may have been created by an
+            // earlier PRIORITY frame in which case this is the first time it
+            // is counted as active.
+            stream.incrementActiveRemoteStreamCount();
+            if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.get()) {
+                decrementActiveRemoteStreamCount(stream);
+                throw new StreamException(sm.getString("upgradeHandler.tooManyRemoteStreams",
+                        Long.toString(localSettings.getMaxConcurrentStreams())),
+                        Http2Error.REFUSED_STREAM, streamId);
+            }
 
             // Valid new stream reduces the overhead count
             reduceOverheadCount();

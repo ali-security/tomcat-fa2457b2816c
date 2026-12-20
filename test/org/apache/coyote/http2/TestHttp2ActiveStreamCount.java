@@ -16,7 +16,11 @@
  */
 package org.apache.coyote.http2;
 
+import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Assert;
@@ -55,7 +59,7 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         Http2UpgradeHandler handler = new Http2UpgradeHandler(null, null);
 
         // Client sends HEADERS with the end of stream flag set
-        handler.headersStart(3);
+        receiveHeaders(handler, 3);
         handler.receiveEndOfStream(3);
         Stream stream = handler.getStream(3, true);
         // Stream is half closed (remote) so it is still active
@@ -94,11 +98,11 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         Http2UpgradeHandler handler = new Http2UpgradeHandler(null, null);
 
         // Request headers without the end of stream flag
-        handler.headersStart(3);
+        receiveHeaders(handler, 3);
         Assert.assertEquals(1, handler.activeRemoteStreamCount.get());
 
         // Trailer fields with the end of stream flag
-        handler.headersStart(3);
+        receiveHeaders(handler, 3);
         Assert.assertEquals("Stream added to the active stream count more than once",
                 1, handler.activeRemoteStreamCount.get());
         handler.receiveEndOfStream(3);
@@ -128,7 +132,7 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         Assert.assertEquals(0, handler.activeRemoteStreamCount.get());
 
         // HEADERS frame opens the stream
-        handler.headersStart(3);
+        receiveHeaders(handler, 3);
         Assert.assertEquals("Stream created by a PRIORITY frame not added to the active stream count",
                 1, handler.activeRemoteStreamCount.get());
         handler.receiveEndOfStream(3);
@@ -230,8 +234,20 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         enableTesterHttp2(1);
         Http2UpgradeHandler handler = startAndConnect(1);
 
-        // Stream 3. The request body is not sent so the stream remains active.
-        sendSimplePostRequest(3, null, false);
+        // Stream 3. The client does not end the stream so, once the response
+        // has been sent, the stream is half-closed (local) and remains active.
+        // The response is read in full before the reset is triggered so no
+        // application code is processing the stream when the server resets
+        // it. (A request body read by the application when the reset arrives
+        // fails with an I/O error that this version treats as fatal to the
+        // connection.)
+        byte[] frameHeader3 = new byte[9];
+        ByteBuffer headersPayload3 = ByteBuffer.allocate(128);
+        buildSimpleGetRequest(frameHeader3, headersPayload3, null, 3);
+        // Clear the end of stream flag (0x01)
+        frameHeader3[4] = (byte) (frameHeader3[4] & ~0x01);
+        writeFrame(frameHeader3, headersPayload3);
+        readFramesUntil("3-EndOfStream\n", "3-RST-");
         awaitActiveStreamCount(handler, 1);
 
         // A zero increment WINDOW_UPDATE is a stream error
@@ -296,6 +312,97 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         readFramesUntil("3-EndOfStream\n", null);
 
         awaitActiveStreamCount(handler, 0);
+    }
+
+
+    @Test
+    public void testActiveStreamCountExcessiveHeadersMaxConcurrentStreams() throws Exception {
+        Http2Protocol http2Protocol = enableTesterHttp2(1);
+        http2Protocol.setMaxHeaderCount(10);
+        Http2UpgradeHandler handler = startAndConnect(1);
+
+        sendExcessiveHeadersRequest(3);
+        awaitActiveStreamCount(handler, 0);
+
+        byte[] headersFrameHeader5 = new byte[9];
+        ByteBuffer headersPayload5 = ByteBuffer.allocate(128);
+        byte[] dataFrameHeader5 = new byte[9];
+        ByteBuffer dataPayload5 = ByteBuffer.allocate(128);
+        buildPostRequest(headersFrameHeader5, headersPayload5, false, dataFrameHeader5,
+                dataPayload5, null, 5);
+        writeFrame(headersFrameHeader5, headersPayload5);
+        awaitActiveStreamCount(handler, 1);
+
+        sendSimpleGetRequest(7);
+        parser.readFrame(true);
+        Assert.assertEquals("Maximum concurrent streams limit bypassed",
+                "7-RST-[" + Http2Error.REFUSED_STREAM.getCode() + "]\n", output.getTrace());
+        output.clearTrace();
+        Assert.assertEquals("Unexpected count of active streams",
+                1, handler.activeRemoteStreamCount.get());
+
+        writeFrame(dataFrameHeader5, dataPayload5);
+        readFramesUntil("5-EndOfStream\n", null);
+
+        awaitActiveStreamCount(handler, 0);
+    }
+
+
+    @Test
+    public void testActiveStreamCountExcessiveHeadersKeepAliveTimeout() throws Exception {
+        Http2Protocol http2Protocol = enableTesterHttp2(200);
+        http2Protocol.setMaxHeaderCount(10);
+        Http2UpgradeHandler handler = startAndConnect(200);
+
+        sendExcessiveHeadersRequest(3);
+        awaitActiveStreamCount(handler, 0);
+
+        boolean closed = false;
+        long timeout = http2Protocol.getKeepAliveTimeout() * 3;
+        long start = System.currentTimeMillis();
+        try {
+            while (System.currentTimeMillis() - start < timeout) {
+                parser.readFrame(true);
+            }
+        } catch (IOException ioe) {
+            closed = !(ioe instanceof SocketTimeoutException);
+        }
+        Assert.assertTrue("Idle connection not closed by the keep-alive timeout", closed);
+    }
+
+
+    private void sendExcessiveHeadersRequest(int streamId) throws Exception {
+        List<Header> headers = new ArrayList<>();
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":scheme", "http"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header(":authority", "localhost:" + getPort()));
+        for (int i = 0; i < 20; i++) {
+            headers.add(new Header("x-tomcattest-" + i, "value"));
+        }
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(1024);
+        buildGetRequest(frameHeader, headersPayload, null, headers, streamId);
+        writeFrame(frameHeader, headersPayload);
+
+        parser.readFrame(true);
+        Assert.assertEquals(streamId + "-RST-[" + Http2Error.ENHANCE_YOUR_CALM.getCode() + "]\n",
+                output.getTrace());
+        output.clearTrace();
+    }
+
+
+    /*
+     * The stream is added to the count of active streams once the complete
+     * header block has been received (headersEnd()) rather than when the
+     * header block starts (CVE-2020-13943). headersEnd() needs a connection to
+     * process the stream so these unit tests start the header block and then
+     * count the stream as active as headersEnd() would.
+     */
+    private static void receiveHeaders(Http2UpgradeHandler handler, int streamId)
+            throws Exception {
+        handler.headersStart(streamId);
+        handler.getStream(streamId, true).incrementActiveRemoteStreamCount();
     }
 
 
