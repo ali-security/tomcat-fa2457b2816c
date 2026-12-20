@@ -37,9 +37,12 @@ import org.junit.Test;
 import org.apache.catalina.Context;
 import org.apache.catalina.Wrapper;
 import org.apache.catalina.authenticator.BasicAuthenticator;
+import org.apache.catalina.connector.Request;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
+import org.apache.tomcat.unittest.TesterRequest;
 import org.apache.tomcat.util.ExceptionUtils;
 import org.apache.tomcat.util.buf.ByteChunk;
 import org.apache.tomcat.util.descriptor.web.LoginConfig;
@@ -533,6 +536,44 @@ public class TestApplicationHttpRequest extends TomcatBaseTest {
             } else {
                 pw.print("OK");
             }
+        }
+    }
+
+
+    @Test
+    public void testRecycleWithFailingSessionEndAccess() {
+        Request connectorRequest = new TesterRequest();
+        connectorRequest.setCoyoteRequest(new org.apache.coyote.Request());
+
+        ApplicationHttpRequest request = new ApplicationHttpRequest(
+                connectorRequest.getRequest(), new StandardContext(), false);
+
+        EndAccessFailSession session = new EndAccessFailSession();
+        request.session = session;
+
+        // A failure to end access to the session must not escape from
+        // recycle() as that would prevent the remainder of the dispatch clean
+        // up from completing
+        request.recycle();
+
+        Assert.assertTrue(session.endAccessCalled);
+    }
+
+
+    private static class EndAccessFailSession extends StandardSession {
+
+        private static final long serialVersionUID = 1L;
+
+        private volatile boolean endAccessCalled = false;
+
+        EndAccessFailSession() {
+            super(null);
+        }
+
+        @Override
+        public void endAccess() {
+            endAccessCalled = true;
+            throw new IllegalStateException("Session end access failure");
         }
     }
 }
