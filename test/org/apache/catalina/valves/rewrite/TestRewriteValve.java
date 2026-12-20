@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.servlet.ServletException;
+import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -145,7 +146,10 @@ public class TestRewriteValve extends TomcatBaseTest {
         // is applied again on every round and the URL never changes.
         String config = "RewriteRule ^/c/(.*)$ /c/$1 [N]\n";
 
+        CountingServlet.COUNT.set(0);
         Assert.assertEquals(500, doTestNextRounds(config, "/c/x"));
+        // Failing closed means the request is not passed to the servlet
+        Assert.assertEquals(0, CountingServlet.COUNT.get());
     }
 
     private static final String NEXT_THEN_FORBIDDEN =
@@ -281,6 +285,86 @@ public class TestRewriteValve extends TomcatBaseTest {
         Assert.assertNotNull(location);
         Assert.assertTrue("Unexpected Location [" + location + "]", location.endsWith(expectedURI));
         Assert.assertEquals("Unexpected Location [" + location + "]", -1, location.indexOf('?'));
+    }
+
+    @Test
+    public void testForbiddenWithoutRewriteSkipsNextValve() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^/protected/.* - [F]", HttpServletResponse.SC_FORBIDDEN, null);
+    }
+
+    @Test
+    public void testGoneWithoutRewriteSkipsNextValve() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^/protected/.* - [G]", HttpServletResponse.SC_GONE, null);
+    }
+
+    @Test
+    public void testRedirectWithoutRewriteSkipsNextValve() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^/protected/.* - [R]", HttpServletResponse.SC_FOUND,
+                "/protected/secret");
+    }
+
+    @Test
+    public void testRedirectSameUrlSkipsNextValve() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^/protected/(.*)$ /protected/$1 [R=301]",
+                HttpServletResponse.SC_MOVED_PERMANENTLY, "/protected/secret");
+    }
+
+    private void doTestFinalReplyWithoutRewrite(String config, int expectedStatusCode, String expectedLocation)
+            throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        RewriteValve rewriteValve = new RewriteValve();
+        ctx.getPipeline().addValve(rewriteValve);
+
+        rewriteValve.setConfiguration(config);
+
+        InvocationCountingServlet servlet = new InvocationCountingServlet();
+        Tomcat.addServlet(ctx, "protected", servlet);
+        ctx.addServletMappingDecoded("/protected/*", "protected");
+
+        tomcat.start();
+
+        URL url = new URL("http://localhost:" + getPort() + "/protected/secret");
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setUseCaches(false);
+        connection.setInstanceFollowRedirects(false);
+        int rc;
+        String location;
+        try {
+            rc = connection.getResponseCode();
+            location = connection.getHeaderField("Location");
+        } finally {
+            connection.disconnect();
+        }
+
+        Assert.assertEquals(expectedStatusCode, rc);
+        if (expectedLocation != null) {
+            Assert.assertEquals(expectedLocation, location);
+        }
+        // The final reply must end processing. The request must not reach the protected resource.
+        Assert.assertEquals(0, servlet.getInvocationCount());
+    }
+
+    private static class InvocationCountingServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private final AtomicInteger invocationCount = new AtomicInteger();
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
+            invocationCount.incrementAndGet();
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+            resp.getWriter().print("PROTECTED");
+        }
+
+        public int getInvocationCount() {
+            return invocationCount.get();
+        }
     }
 
     // BZ 57863

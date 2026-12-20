@@ -633,7 +633,7 @@ public class RewriteValve extends ValveBase {
                         // This doesn't actually happen in the Catalina adapter implementation
                     }
                 }
-            } else {
+            } else if (!done) {
                 getNext().invoke(request, response);
             }
 
