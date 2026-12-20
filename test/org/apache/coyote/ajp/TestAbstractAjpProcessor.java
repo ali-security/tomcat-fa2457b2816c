@@ -599,6 +599,66 @@ public class TestAbstractAjpProcessor extends TomcatBaseTest {
         ajpClient.disconnect();
     }
 
+    /*
+     * A request that fails before the request body has been read must not wait
+     * for the request body before the end of the response is sent (the
+     * connection is closed after an error so there is no need to swallow the
+     * body).
+     */
+    @Test
+    public void testErrorWithUnsentRequestBody() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        Assert.assertTrue(tomcat.getConnector().setProperty("requiredSecret", "RIGHTSECRET"));
+        // Limit the time spent waiting for a request body that is never sent
+        Assert.assertTrue(tomcat.getConnector().setProperty("connectionTimeout", "10000"));
+        tomcat.start();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "helloWorld", new HelloWorldServlet());
+        ctx.addServletMappingDecoded("/", "helloWorld");
+
+        SimpleAjpClient ajpClient = new SimpleAjpClient();
+        ajpClient.setPort(getPort());
+        ajpClient.connect();
+
+        validateCpong(ajpClient.cping());
+
+        ajpClient.setMethod("POST");
+        TesterAjpMessage forwardMessage = ajpClient.createForwardMessage();
+        // A request body is announced but it is never sent
+        forwardMessage.addHeader(0xA008, "10");
+        // The wrong secret fails the request before the body is read
+        forwardMessage.addAttribute(0x0C, "WRONGSECRET");
+        forwardMessage.end();
+
+        long start = System.currentTimeMillis();
+        TesterAjpMessage responseHeaders = ajpClient.sendMessage(forwardMessage, null);
+        // Expect 2 packets: headers, end (a rejected secret has no error page body here)
+        validateResponseHeaders(responseHeaders, 403, "403");
+        validateResponseEnd(readResponseEnd(ajpClient), false);
+        long duration = System.currentTimeMillis() - start;
+
+        // The response must not have waited for the connection timeout
+        Assert.assertTrue("Response took [" + duration + "] ms", duration < 5000);
+
+        ajpClient.disconnect();
+    }
+
+
+    /*
+     * Skips any response body packets and returns the end response packet.
+     */
+    private TesterAjpMessage readResponseEnd(SimpleAjpClient ajpClient) throws IOException {
+        TesterAjpMessage message = ajpClient.readMessage();
+        while (message.getLen() > 0 && message.getBuffer()[4] == 0x03) {
+            message = ajpClient.readMessage();
+        }
+        return message;
+    }
+
+
     @Test
     public void testKeepAlive() throws Exception {
         Tomcat tomcat = getTomcatInstance();
