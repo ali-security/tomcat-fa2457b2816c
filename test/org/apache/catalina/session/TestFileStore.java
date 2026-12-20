@@ -33,13 +33,16 @@ import org.apache.tomcat.unittest.TesterHost;
 
 /**
  * Checks that session IDs cannot be used to read or delete persistence files
- * outside of the configured storage directory (CVE-2020-9484).
+ * outside of the configured storage directory (CVE-2020-9484), including a
+ * sibling directory whose name shares the storage directory's prefix
+ * (CVE-2021-25329).
  */
 public class TestFileStore {
 
     private File baseDir;
     private File storeDir;
     private File outsideFile;
+    private File siblingFile;
     private FileStore fileStore;
 
     @Before
@@ -52,6 +55,14 @@ public class TestFileStore {
         // A "session" file that lives outside of the storage directory
         outsideFile = new File(baseDir, "evil" + ".session");
         try (FileOutputStream fos = new FileOutputStream(outsideFile)) {
+            fos.write("not a serialized session".getBytes("ISO-8859-1"));
+        }
+
+        // A "session" file in a sibling directory sharing the store's prefix
+        File siblingDir = new File(baseDir, "store-evil");
+        Assert.assertTrue(siblingDir.mkdirs());
+        siblingFile = new File(siblingDir, "evil" + ".session");
+        try (FileOutputStream fos = new FileOutputStream(siblingFile)) {
             fos.write("not a serialized session".getBytes("ISO-8859-1"));
         }
 
@@ -83,6 +94,19 @@ public class TestFileStore {
     public void testRemoveOutsideStorageDirectory() throws Exception {
         fileStore.remove(".." + File.separator + "evil");
         Assert.assertTrue(outsideFile.exists());
+    }
+
+    @Test
+    public void testLoadSiblingPrefixDirectory() throws Exception {
+        Session session = fileStore.load(".." + File.separator + "store-evil" +
+                File.separator + "evil");
+        Assert.assertNull(session);
+    }
+
+    @Test
+    public void testRemoveSiblingPrefixDirectory() throws Exception {
+        fileStore.remove(".." + File.separator + "store-evil" + File.separator + "evil");
+        Assert.assertTrue(siblingFile.exists());
     }
 
     @Test
