@@ -269,6 +269,14 @@ public class Stream extends AbstractStream implements HeaderEmitter {
      *                             SSLHostConfig
      */
     void checkSni() throws ConnectionException {
+        // Every request must provide an authority, either an :authority pseudo
+        // header or a host header
+        if (coyoteRequest.serverName().isNull() &&
+                coyoteRequest.getMimeHeaders().getHeader("host") == null) {
+            throw new ConnectionException(sm.getString("stream.header.required",
+                    getConnectionId(), getIdentifier(), ":authority"),
+                    Http2Error.PROTOCOL_ERROR);
+        }
         String serverName = coyoteRequest.serverName().getString();
         if (!handler.checkSni(serverName)) {
             throw new ConnectionException(sm.getString("stream.host.sni", getConnectionId(),

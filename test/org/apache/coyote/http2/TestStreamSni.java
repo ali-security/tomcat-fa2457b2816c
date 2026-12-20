@@ -171,6 +171,17 @@ public class TestStreamSni {
     }
 
 
+    /**
+     * Every request must provide an authority, either an :authority pseudo
+     * header or a host header.
+     */
+    @Test
+    public void testNoSniAndNoAuthorityIsRejected() throws Exception {
+        assertRejected(startRequest(createHandler(null, true, true), null));
+        assertRejected(startRequest(createHandler(null, false, true), null));
+    }
+
+
     @Test
     public void testNoSniAndHostHeaderOnlyIsAllowed() throws Exception {
         // Both use the default configuration

@@ -21,6 +21,8 @@ import java.nio.ByteBuffer;
 import org.junit.Assert;
 import org.junit.Test;
 
+import org.apache.tomcat.util.http.MimeHeaders;
+
 /**
  * Unit tests for Section 8.1 of
  * <a href="https://tools.ietf.org/html/rfc7540">RFC 7540</a>.
@@ -78,5 +80,35 @@ public class TestHttp2Section_8_1 extends Http2TestBase {
                 "3-EndOfStream\n",
                 output.getTrace());
 
+    }
+
+
+    @Test
+    public void testAuthorityAndHostHeaderMissing() throws Exception {
+        http2Connect();
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+
+        // Neither an :authority pseudo header nor a host header
+        MimeHeaders headers = new MimeHeaders();
+        headers.addValue(":method").setString("GET");
+        headers.addValue(":path").setString("/simple");
+        hpackEncoder.encode(headers, headersPayload);
+        headersPayload.flip();
+
+        ByteUtil.setThreeBytes(frameHeader, 0, headersPayload.limit());
+        frameHeader[3] = FrameType.HEADERS.getIdByte();
+        // Flags. end of headers (0x04). end of stream (0x01)
+        frameHeader[4] = 0x05;
+        // Stream id
+        ByteUtil.set31Bits(frameHeader, 5, 3);
+
+        writeFrame(frameHeader, headersPayload);
+
+        parser.readFrame(true);
+
+        String trace = output.getTrace();
+        Assert.assertTrue(trace, trace.startsWith("0-Goaway-[3]-[1]-"));
     }
 }
