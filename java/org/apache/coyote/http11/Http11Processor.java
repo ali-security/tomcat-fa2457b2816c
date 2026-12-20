@@ -628,11 +628,20 @@ public class Http11Processor extends AbstractProcessor {
         // encoding names are case insensitive. (RFC2616, section 3.6)
         encodingName = encodingName.trim().toLowerCase(Locale.ENGLISH);
 
-        if (encodingName.equals("identity")) {
-            // Skip
-        } else if (encodingName.equals("chunked")) {
-            inputBuffer.addActiveFilter
-                (inputFilters[Constants.CHUNKED_FILTER]);
+        if (contentDelimitation) {
+            // Chunked has already been specified and it must be the final
+            // encoding.
+            // 400 - Bad request
+            response.setStatus(400);
+            setErrorState(ErrorState.CLOSE_CLEAN, null);
+            if (log.isDebugEnabled()) {
+                log.debug(sm.getString("http11processor.request.alreadyChunked", encodingName));
+            }
+            return;
+        }
+
+        if (encodingName.equals("chunked")) {
+            inputBuffer.addActiveFilter(inputFilters[Constants.CHUNKED_FILTER]);
             contentDelimitation = true;
         } else {
             for (int i = pluggableFilterIndex; i < inputFilters.length; i++) {
@@ -1073,22 +1082,34 @@ public class Http11Processor extends AbstractProcessor {
         InputFilter[] inputFilters = inputBuffer.getFilters();
 
         // Parse transfer-encoding header
-        if (http11) {
-            MessageBytes transferEncodingValueMB = headers.getValue("transfer-encoding");
-            if (transferEncodingValueMB != null) {
-                String transferEncodingValue = transferEncodingValueMB.toString();
-                // Parse the comma separated list. "identity" codings are ignored
-                int startPos = 0;
-                int commaPos = transferEncodingValue.indexOf(',');
-                String encodingName = null;
-                while (commaPos != -1) {
-                    encodingName = transferEncodingValue.substring(startPos, commaPos);
+        MessageBytes transferEncodingValueMB = headers.getValue("transfer-encoding");
+        if (transferEncodingValueMB != null && !transferEncodingValueMB.isNull()) {
+            if (http11) {
+                Enumeration<String> transferEncodingValues = headers.values("transfer-encoding");
+                while (transferEncodingValues.hasMoreElements()) {
+                    String transferEncodingValue = transferEncodingValues.nextElement();
+                    if (transferEncodingValue == null) {
+                        continue;
+                    }
+                    // Parse the comma separated list
+                    int startPos = 0;
+                    int commaPos = transferEncodingValue.indexOf(',');
+                    String encodingName = null;
+                    while (commaPos != -1) {
+                        encodingName = transferEncodingValue.substring(startPos, commaPos);
+                        addInputFilter(inputFilters, encodingName);
+                        startPos = commaPos + 1;
+                        commaPos = transferEncodingValue.indexOf(',', startPos);
+                    }
+                    encodingName = transferEncodingValue.substring(startPos);
                     addInputFilter(inputFilters, encodingName);
-                    startPos = commaPos + 1;
-                    commaPos = transferEncodingValue.indexOf(',', startPos);
                 }
-                encodingName = transferEncodingValue.substring(startPos);
-                addInputFilter(inputFilters, encodingName);
+            } else {
+                response.setStatus(400);
+                setErrorState(ErrorState.CLOSE_CLEAN, null);
+                if (log.isDebugEnabled()) {
+                    log.debug(sm.getString("http11processor.request.transferEncodingWithHttp10"));
+                }
             }
         }
 
