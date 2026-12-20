@@ -675,4 +675,52 @@ public class TestUtf8 {
             return this;
         }
     }
+
+    @Test
+    public void testSupplementaryOverflowHeapBuffer() {
+        doTestSupplementaryOverflow(false);
+    }
+
+
+    @Test
+    public void testSupplementaryOverflowDirectBuffer() {
+        doTestSupplementaryOverflow(true);
+    }
+
+
+    private void doTestSupplementaryOverflow(boolean direct) {
+        // 'a' followed by U+10000 (4-byte UTF-8 sequence)
+        byte[] src = new byte[] { 0x61, (byte) 0xF0, (byte) 0x90, (byte) 0x80,
+                (byte) 0x80 };
+        ByteBuffer bb;
+        if (direct) {
+            bb = ByteBuffer.allocateDirect(src.length);
+            bb.put(src);
+            bb.flip();
+        } else {
+            bb = ByteBuffer.wrap(src);
+        }
+        // Only room for two chars: 'a' plus one char of the surrogate pair
+        CharBuffer cb = CharBuffer.allocate(2);
+
+        CharsetDecoder decoder = new Utf8Decoder();
+        CoderResult cr = decoder.decode(bb, cb, true);
+        Assert.assertTrue(cr.isOverflow());
+        // Input must be rewound to the start of the 4-byte sequence
+        Assert.assertEquals(1, bb.position());
+        Assert.assertEquals(1, cb.position());
+
+        // Drain the output and continue: the supplementary character must
+        // be decoded completely
+        cb.flip();
+        StringBuilder sb = new StringBuilder();
+        sb.append(cb);
+        cb = CharBuffer.allocate(2);
+        cr = decoder.decode(bb, cb, true);
+        Assert.assertTrue(cr.isUnderflow());
+        cb.flip();
+        sb.append(cb);
+        Assert.assertEquals("a" + new String(Character.toChars(0x10000)),
+                sb.toString());
+    }
 }
