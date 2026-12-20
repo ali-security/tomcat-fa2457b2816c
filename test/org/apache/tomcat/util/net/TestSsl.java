@@ -22,12 +22,16 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.Reader;
+import java.net.Socket;
+import java.util.Locale;
 
 import javax.net.ssl.HandshakeCompletedEvent;
 import javax.net.ssl.HandshakeCompletedListener;
+import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertTrue;
 
@@ -35,12 +39,15 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
+import static org.apache.catalina.startup.SimpleHttpClient.CRLF;
 import org.apache.catalina.Context;
 import org.apache.catalina.Wrapper;
+import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterServlet;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.net.SSLHostConfigCertificate.Type;
 import org.apache.tomcat.websocket.server.WsContextListener;
 
 /**
@@ -87,6 +94,161 @@ public class TestSsl extends TomcatBaseTest {
         ByteChunk res = getUrl("https://localhost:" + getPort() +
             "/examples/servlets/servlet/HelloWorldExample");
         assertTrue(res.toString().indexOf("<a href=\"../helloworld.html\">") > 0);
+    }
+
+
+    /*
+     * Java 7 has no API to set the SNI host name. The JSSE client only sends
+     * SNI for the host name a socket is created for and only if that host name
+     * contains a period. Therefore SNI host names are sent by layering the TLS
+     * socket over an already connected plain socket.
+     */
+    private static final String SNI_HOST = "www.example.org";
+    private static final String OTHER_HOST = "foobar.example.org";
+
+
+    @Test
+    public void testSni() throws Exception {
+        System.setProperty("jsse.enableSNIExtension", "true");
+        TesterSupport.configureClientSsl();
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().setProperty("strictSni", "true");
+
+        File appDir = new File(getBuildDirectory(), "webapps/examples");
+        Context ctxt  = tomcat.addWebapp(null, "/examples", appDir.getAbsolutePath());
+        ctxt.addApplicationListener(WsContextListener.class.getName());
+
+        TesterSupport.initSsl(tomcat);
+
+        // Add another config for localhost
+        addSslHostConfig(tomcat, "localhost");
+
+        // Add another config for the SNI host name
+        addSslHostConfig(tomcat, SNI_HOST);
+
+        // Add another config for foobar
+        addSslHostConfig(tomcat, OTHER_HOST);
+
+        tomcat.start();
+
+        // Send SNI and it matches
+        Assert.assertEquals(HttpServletResponse.SC_OK, doSniRequest(SNI_HOST, SNI_HOST, true));
+
+        // Send SNI and it matches, host names are not case sensitive
+        Assert.assertEquals(HttpServletResponse.SC_OK,
+                doSniRequest(SNI_HOST.toUpperCase(Locale.ENGLISH), "WWW.Example.Org", false));
+
+        // Send SNI and it matches the absolute host name
+        Assert.assertEquals(HttpServletResponse.SC_OK, doSniRequest(SNI_HOST, SNI_HOST + ".", false));
+
+        // Send SNI and it does not match
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST, doSniRequest(SNI_HOST, OTHER_HOST, false));
+
+        // Send SNI and it does not match the absolute host name
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                doSniRequest(SNI_HOST, OTHER_HOST + ".", false));
+
+        // Send SNI and it does not match the host in the absolute request URI
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                doSniRequest(SNI_HOST, "https://" + OTHER_HOST + "/examples/servlets/servlet/HelloWorldExample",
+                        SNI_HOST));
+
+        // Send SNI and it does not match, but this goes to the default host which is the same one
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", SNI_HOST);
+        Assert.assertEquals(HttpServletResponse.SC_OK, doSniRequest(SNI_HOST, "something", false));
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", "_default_");
+
+        tomcat.getConnector().setProperty("strictSni", "false");
+
+        // SNI is not verified
+        Assert.assertEquals(HttpServletResponse.SC_OK, doSniRequest(SNI_HOST, OTHER_HOST, false));
+
+        tomcat.getConnector().setProperty("strictSni", "true");
+
+        // No SNI but this is the default config
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", "localhost");
+        Assert.assertEquals(HttpServletResponse.SC_OK,
+                getUrl("https://localhost:" + getPort() + "/examples/servlets/servlet/HelloWorldExample",
+                        new ByteChunk(), null));
+
+        // No SNI and this is not the default config
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", "_default_");
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                getUrl("https://localhost:" + getPort() + "/examples/servlets/servlet/HelloWorldExample",
+                        new ByteChunk(), null));
+
+    }
+
+
+    private int doSniRequest(String sniHostName, String hostHeader, boolean checkBody) throws Exception {
+        return doSniRequest(sniHostName, "/examples/servlets/servlet/HelloWorldExample", hostHeader,
+                checkBody);
+    }
+
+
+    private int doSniRequest(String sniHostName, String requestUri, String hostHeader) throws Exception {
+        return doSniRequest(sniHostName, requestUri, hostHeader, false);
+    }
+
+
+    private int doSniRequest(String sniHostName, String requestUri, String hostHeader, boolean checkBody)
+            throws Exception {
+        SSLSocketFactory clientSSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Socket socket = new Socket("localhost", getPort());
+        SSLSocket sslSocket =
+                (SSLSocket) clientSSLSocketFactory.createSocket(socket, sniHostName, getPort(), true);
+
+        Client client = new Client();
+        client.setPort(getPort());
+
+        // @formatter:off
+        client.setRequest(new String[] {
+                "GET " + requestUri + " HTTP/1.1" + CRLF +
+                    "Host: " + hostHeader + CRLF +
+                    "Connection: Close" + CRLF +
+                    CRLF
+                });
+        // @formatter:on
+        client.connect(sslSocket);
+        try {
+            client.processRequest(true);
+            if (checkBody) {
+                Assert.assertTrue(client.getResponseBody().contains("<a href=\"../helloworld.html\">"));
+            }
+            return client.getStatusCode();
+        } finally {
+            client.disconnect();
+            client.reset();
+        }
+    }
+
+
+    private static void addSslHostConfig(Tomcat tomcat, String hostName) {
+        SSLHostConfig sslHostConfig = new SSLHostConfig();
+        SSLHostConfigCertificate certificate = new SSLHostConfigCertificate(sslHostConfig, Type.UNDEFINED);
+        sslHostConfig.addCertificate(certificate);
+        if (tomcat.getConnector().getProtocolHandlerClassName().contains("Apr")) {
+            // The APR/native connector only supports PEM encoded files
+            certificate.setCertificateFile(
+                    new File("test/org/apache/tomcat/util/net/localhost-cert.pem").getAbsolutePath());
+            certificate.setCertificateKeyFile(
+                    new File("test/org/apache/tomcat/util/net/localhost-key.pem").getAbsolutePath());
+        } else {
+            certificate.setCertificateKeystoreFile(
+                    new File("test/org/apache/tomcat/util/net/localhost.jks").getAbsolutePath());
+            certificate.setCertificateKeystorePassword("changeit");
+        }
+        sslHostConfig.setHostName(hostName);
+        tomcat.getConnector().addSslHostConfig(sslHostConfig);
+    }
+
+    private static final class Client extends SimpleHttpClient {
+
+        @Override
+        public boolean isResponseBodyOK() {
+            return true;
+        }
+
     }
 
 

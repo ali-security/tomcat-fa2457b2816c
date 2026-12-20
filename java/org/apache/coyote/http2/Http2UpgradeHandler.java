@@ -1345,6 +1345,9 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
         setMaxProcessedStream(streamId);
         Stream stream = getStream(streamId, connectionState.get().isNewStreamAllowed());
         if (stream != null) {
+            // Match host name with SNI if required
+            stream.checkSni();
+
             // Valid new stream reduces the overhead count
             reduceOverheadCount();
 
@@ -1445,6 +1448,16 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
     public void swallowed(int streamId, FrameType frameType, int flags, int size)
             throws IOException {
         // NO-OP.
+    }
+
+
+    String getSniHostName() {
+        return socketWrapper.getSniHostName();
+    }
+
+
+    boolean checkSni(String protocolHostName) {
+        return socketWrapper.getEndpoint().checkSni(getSniHostName(), protocolHostName);
     }
 
 

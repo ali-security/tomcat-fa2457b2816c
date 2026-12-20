@@ -312,6 +312,53 @@ public class TestMapper extends LoggingBaseTest {
     }
 
     @Test
+    public void testMapAbsoluteHostName() throws Exception {
+        // An absolute host name (with a trailing period) has to be mapped to
+        // the same Host as the host name without the trailing period, as it is
+        // for the SNI host name check
+        MappingData mappingData = new MappingData();
+        MessageBytes host = MessageBytes.newInstance();
+        host.setString("iowejoiejfoiew.");
+        mapper.map(host, createUri("/foo/bar/blah/bobou/foo"), null, mappingData);
+        assertEquals("blah7", mappingData.host.getName());
+        assertEquals("context2", mappingData.context.getName());
+        assertEquals("wrapper5", mappingData.wrapper.getName());
+        // The host name itself must not be changed by the mapping
+        assertEquals("iowejoiejfoiew.", host.toString());
+
+        mappingData.recycle();
+        MessageBytes wildcard = MessageBytes.newInstance();
+        wildcard.setString("foo.net.");
+        mapper.map(wildcard, createUri("/foo/bar/bla/bobou/foo"), null, mappingData);
+        assertEquals("blah16", mappingData.host.getName());
+        assertEquals("context4", mappingData.context.getName());
+        assertEquals("foo.net.", wildcard.toString());
+
+        mappingData.recycle();
+        MessageBytes unknown = MessageBytes.newInstance();
+        unknown.setString("unknown.");
+        mapper.map(unknown, createUri("/foo"), null, mappingData);
+        // Default host
+        assertEquals("blah3", mappingData.host.getName());
+        assertEquals("unknown.", unknown.toString());
+
+        mappingData.recycle();
+        MessageBytes empty = MessageBytes.newInstance();
+        empty.setString("");
+        mapper.map(empty, createUri("/foo"), null, mappingData);
+        // Default host
+        assertEquals("blah3", mappingData.host.getName());
+    }
+
+    private static MessageBytes createUri(String path) {
+        MessageBytes uri = MessageBytes.newInstance();
+        uri.setString(path);
+        uri.toChars();
+        uri.getCharChunk().setLimit(-1);
+        return uri;
+    }
+
+    @Test
     public void testAddRemoveContextVersion() throws Exception {
         final String hostName = "iowejoiejfoiew";
         final int iowPos = 4;
