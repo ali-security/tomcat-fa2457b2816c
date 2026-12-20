@@ -286,6 +286,8 @@ public final class CorsFilter implements Filter {
                     exposedHeadersString);
         }
 
+        addStandardHeaders(request, response);
+
         // Forward the request down the filter chain.
         filterChain.doFilter(request, response);
     }
@@ -397,6 +399,8 @@ public final class CorsFilter implements Filter {
                     join(allowedHttpHeaders, ","));
         }
 
+        addStandardHeaders(request, response);
+
         // Do not forward the request down the filter chain.
     }
 
@@ -415,6 +419,9 @@ public final class CorsFilter implements Filter {
     private void handleNonCORS(final HttpServletRequest request,
             final HttpServletResponse response, final FilterChain filterChain)
             throws IOException, ServletException {
+
+        addStandardHeaders(request, response);
+
         // Let request pass.
         filterChain.doFilter(request, response);
     }
@@ -450,6 +457,34 @@ public final class CorsFilter implements Filter {
                 message.append(accessControlRequestHeaders);
             }
             log.debug(message.toString());
+        }
+    }
+
+
+    /*
+     * Sets a standard set of headers to reduce response variation which in turn
+     * is intended to aid caching.
+     */
+    private void addStandardHeaders(final HttpServletRequest request,
+            final HttpServletResponse response) {
+
+        final String method = request.getMethod();
+
+        if (!anyOriginAllowed) {
+            // If only specific origins are allowed, the response will vary by
+            // origin
+            response.addHeader(CorsFilter.REQUEST_HEADER_VARY,
+                    CorsFilter.REQUEST_HEADER_ORIGIN);
+        }
+
+        if ("OPTIONS".equals(method)) {
+            // For an OPTIONS request, the response will vary based on the
+            // value or absence of the following headers. Hence they need be be
+            // included in the Vary header.
+            response.addHeader(CorsFilter.REQUEST_HEADER_VARY,
+                    CorsFilter.REQUEST_HEADER_ACCESS_CONTROL_REQUEST_METHOD);
+            response.addHeader(CorsFilter.REQUEST_HEADER_VARY,
+                    CorsFilter.REQUEST_HEADER_ACCESS_CONTROL_REQUEST_HEADERS);
         }
     }
 
@@ -981,6 +1016,13 @@ public final class CorsFilter implements Filter {
             "Access-Control-Allow-Headers";
 
     // -------------------------------------------------- CORS Request Headers
+
+    /**
+     * The Vary header indicates allows disabling proxy caching by indicating
+     * the the response depends on the origin.
+     */
+    public static final String REQUEST_HEADER_VARY = "Vary";
+
     /**
      * The Origin header indicates where the cross-origin request or preflight
      * request originates from.
