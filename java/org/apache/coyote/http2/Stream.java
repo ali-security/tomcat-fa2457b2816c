@@ -54,6 +54,8 @@ public class Stream extends AbstractStream implements HeaderEmitter, HeaderValid
 
     private final Http2UpgradeHandler handler;
     private final StreamStateMachine state;
+    private final Object connectionAllocationLock = new Object();
+
     /*
      * Protect against mis-counting of active streams. The count of active
      * streams is used to enforce the maximum concurrent streams limit so a
@@ -148,9 +150,18 @@ public class Stream extends AbstractStream implements HeaderEmitter, HeaderValid
         if (inputBuffer != null) {
             inputBuffer.receiveReset();
         }
-        // Writes wait on Stream so we can notify directly
+        cancelAllocationRequests();
+    }
+
+
+    final void cancelAllocationRequests() {
+        // Cancel wait on stream allocation request (if any)
         synchronized (this) {
-            this.notifyAll();
+            this.notify();
+        }
+        // Cancel wait on connection allocation request (if any)
+        synchronized (connectionAllocationLock) {
+            connectionAllocationLock.notify();
         }
     }
 
@@ -169,7 +180,7 @@ public class Stream extends AbstractStream implements HeaderEmitter, HeaderValid
         boolean notify = getWindowSize() < 1;
         super.incrementWindowSize(windowSizeIncrement);
         if (notify && getWindowSize() > 0) {
-            notifyAll();
+            notify();
         }
     }
 
@@ -191,17 +202,7 @@ public class Stream extends AbstractStream implements HeaderEmitter, HeaderValid
                     }
                     windowSize = getWindowSize();
                     if (windowSize == 0) {
-                        String msg = sm.getString("stream.writeTimeout");
-                        StreamException se = new StreamException(
-                                msg, Http2Error.ENHANCE_YOUR_CALM, getIdentifier().intValue());
-                        // Prevent the application making further writes
-                        outputBuffer.closed = true;
-                        // Prevent Tomcat's error handling trying to write
-                        coyoteResponse.setError();
-                        coyoteResponse.setErrorReported();
-                        // Trigger a reset once control returns to Tomcat
-                        outputBuffer.reset = se;
-                        throw new CloseNowException(msg, se);
+                        doWriteTimeout();
                     }
                 } else {
                     return 0;
@@ -221,6 +222,21 @@ public class Stream extends AbstractStream implements HeaderEmitter, HeaderValid
         }
         decrementWindowSize(allocation);
         return allocation;
+    }
+
+
+    void doWriteTimeout() throws CloseNowException {
+        String msg = sm.getString("stream.writeTimeout");
+        StreamException se = new StreamException(
+                msg, Http2Error.ENHANCE_YOUR_CALM, getIdentifier().intValue());
+        // Prevent the application making further writes
+        outputBuffer.closed = true;
+        // Prevent Tomcat's error handling trying to write
+        coyoteResponse.setError();
+        coyoteResponse.setErrorReported();
+        // Trigger a reset once control returns to Tomcat
+        outputBuffer.reset = se;
+        throw new CloseNowException(msg, se);
     }
 
 
@@ -634,6 +650,11 @@ public class Stream extends AbstractStream implements HeaderEmitter, HeaderValid
 
     StreamException getResetException() {
         return outputBuffer.reset;
+    }
+
+
+    Object getConnectionAllocationLock() {
+        return connectionAllocationLock;
     }
 
 
