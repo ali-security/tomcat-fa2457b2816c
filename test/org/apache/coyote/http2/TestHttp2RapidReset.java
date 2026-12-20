@@ -53,7 +53,7 @@ public class TestHttp2RapidReset extends Http2TestBase {
         ByteArrayOutputStream attack = new ByteArrayOutputStream();
         for (int i = 0; i < ATTACK_STREAM_COUNT; i++) {
             int streamId = 3 + (2 * i);
-            appendSimpleGetRequest(attack, streamId);
+            appendEmptyGetRequest(attack, streamId);
             attack.write(buildRstFrame(streamId, Http2Error.CANCEL.getCode()));
         }
         attack.write(buildPingFrame(PING_PAYLOAD));
@@ -75,7 +75,7 @@ public class TestHttp2RapidReset extends Http2TestBase {
         try {
             for (int i = 0; i < ATTACK_STREAM_COUNT; i++) {
                 int streamId = 3 + (2 * i);
-                sendSimpleGetRequest(streamId);
+                sendEmptyGetRequest(streamId);
                 sendRst(streamId, Http2Error.CANCEL.getCode());
             }
             os.write(buildPingFrame(PING_PAYLOAD));
@@ -166,10 +166,10 @@ public class TestHttp2RapidReset extends Http2TestBase {
     }
 
 
-    private void appendSimpleGetRequest(ByteArrayOutputStream target, int streamId) throws IOException {
+    private void appendEmptyGetRequest(ByteArrayOutputStream target, int streamId) throws IOException {
         byte[] frameHeader = new byte[9];
         ByteBuffer headersPayload = ByteBuffer.allocate(128);
-        buildSimpleGetRequest(frameHeader, headersPayload, null, streamId);
+        buildEmptyGetRequest(frameHeader, headersPayload, null, streamId);
         target.write(frameHeader);
         target.write(headersPayload.array(), headersPayload.arrayOffset(), headersPayload.limit());
     }
