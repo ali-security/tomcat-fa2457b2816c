@@ -236,6 +236,12 @@ public class DirResourceSet extends AbstractFileResourceSet implements WebResour
             return false;
         }
 
+        // write() is meant to create a file so ensure that the path doesn't
+        // end in '/'
+        if (path.endsWith("/")) {
+            return false;
+        }
+
         String webAppMount = getWebAppMount();
         if (!isPathMounted(path, webAppMount)) {
             return false;
